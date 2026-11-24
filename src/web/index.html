@@ -16,9 +16,13 @@
             <h1>av1webconverter</h1>
             <span class="app-version" aria-label="Versione {{APP_VERSION}}">v{{APP_VERSION}}</span>
           </div>
-          <p class="subtitle">Codifica video AV1 con SVT-AV1</p>
+          <p class="subtitle">Codifica video AV1 con SVT-AV1 e H.264 con x264</p>
         </div>
       </div>
+      <nav class="sections" aria-label="Sezioni">
+        <button type="button" class="section-tab" data-section="av1">AV1 <span class="section-count" data-count="av1"></span></button>
+        <button type="button" class="section-tab" data-section="h264">H264 <span class="section-count" data-count="h264"></span></button>
+      </nav>
       <div class="topbar-right">
         <span id="connection" class="badge badge-muted">connessione…</span>
         <button id="new-job-button" class="button primary">Nuovo job</button>
@@ -27,7 +31,7 @@
 
     <main>
       <section id="new-job-panel" class="panel hidden">
-        <h2>Nuovo job di conversione</h2>
+        <h2 id="new-job-title">Nuovo job di conversione</h2>
         <form id="new-job-form" class="form">
           <div class="field">
             <label for="job-name">Nome del job</label>
@@ -38,13 +42,18 @@
             <input id="job-concurrency" name="concurrency" type="number" min="1" max="64" />
             <small>1 = i file vengono convertiti in sequenza.</small>
           </div>
-          <div class="field">
+          <div class="field" data-codec="av1">
             <label for="param-suffix">Suffix</label>
             <input id="param-suffix" name="suffix" type="text" maxlength="128" pattern="[A-Za-z0-9._-]*" />
             <small>Aggiunto al nome del file prima di <code>.mp4</code>.</small>
           </div>
 
-          <fieldset class="params">
+          <fieldset class="params hidden" data-codec="h264">
+            <legend>Parametri H264 (libx264 + audio)</legend>
+            <div class="grid" id="h264-grid"></div>
+          </fieldset>
+
+          <fieldset class="params" data-codec="av1">
             <legend>Parametri di conversione</legend>
             <div class="grid">
               <div class="field mode-field">

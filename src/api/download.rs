@@ -43,9 +43,7 @@ pub async fn single_file(
     let download_name = output_path
         .file_name()
         .map(|name| name.to_string_lossy().into_owned())
-        .unwrap_or_else(|| {
-            crate::state::output_name_for(&file.stored_name, &view.job.params.suffix)
-        });
+        .unwrap_or_else(|| view.job.params.output_name(&file.stored_name));
     let content_type = if output_path.extension().and_then(|ext| ext.to_str()) == Some("mkv") {
         "video/x-matroska"
     } else {
@@ -88,9 +86,7 @@ async fn build_zip(state: SharedState, job_id: Uuid, file_ids: Vec<Uuid>) -> Api
         let base_name = path
             .file_name()
             .map(|name| name.to_string_lossy().into_owned())
-            .unwrap_or_else(|| {
-                crate::state::output_name_for(&file.stored_name, &view.job.params.suffix)
-            });
+            .unwrap_or_else(|| view.job.params.output_name(&file.stored_name));
         let name = crate::state::unique_stored_name(&base_name, &used_names);
         used_names.push(name.clone());
         entries.push((name, path.clone()));

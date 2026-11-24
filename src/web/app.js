@@ -9,6 +9,7 @@ const store = {
   selection: new Map(), // job_id -> Set(file_id)
   logTarget: null, // { jobId, fileId }
   drag: null, // { jobId, fileId } della riga trascinata
+  section: localStorage.getItem("section") === "h264" ? "h264" : "av1",
 };
 
 const PARAM_FIELDS = [
@@ -120,6 +121,140 @@ const PARAM_FIELDS = [
   { key: "vmaf_model", label: "Modello VMAF", type: "text" },
   { key: "overwrite", label: "Sovrascrivi gli output già presenti", type: "checkbox" },
 ];
+
+const HEIGHT_OPTIONS = ["144", "240", "320", "360", "480", "540", "576", "720", "1080", "1440", "2160"];
+
+// Campi della sezione H264: gli stessi della sezione CONFIG di convert_h264.sh.
+// Nel DOM il nome è `h264_<chiave>` per non collidere con i campi AV1.
+const H264_FIELDS = [
+  {
+    key: "suffix",
+    label: "Suffix",
+    type: "text",
+    allowEmpty: true,
+    hint: "Aggiunto al nome del file prima dell'estensione.",
+  },
+  {
+    key: "container",
+    label: "Contenitore",
+    type: "select",
+    options: [
+      ["mp4", "MP4"],
+      ["mkv", "MKV"],
+    ],
+  },
+  { key: "crf", label: "CRF", type: "number", min: 0, max: 51, hint: "18 = alta, 23 = media, 28 = bassa qualità." },
+  {
+    key: "preset",
+    label: "Preset",
+    type: "select",
+    options: ["ultrafast", "superfast", "veryfast", "faster", "fast", "medium", "slow", "slower", "veryslow", "placebo"].map(
+      (value) => [value, value],
+    ),
+  },
+  { key: "gop", label: "GOP (-g)", type: "number", min: 1, max: 3000, hint: "Distanza massima fra keyframe, in frame." },
+  { key: "keyint_min", label: "Keyint min", type: "number", min: 1, max: 3000 },
+  {
+    key: "aq_mode",
+    label: "AQ mode",
+    type: "select",
+    numeric: true,
+    options: [
+      ["0", "0 — disattivo"],
+      ["1", "1 — variance"],
+      ["2", "2 — auto-variance"],
+      ["3", "3 — auto-variance + bias scuri"],
+    ],
+  },
+  {
+    key: "profile",
+    label: "Profilo",
+    type: "select",
+    options: ["baseline", "main", "high", "high10", "high422", "high444"].map((value) => [value, value]),
+  },
+  {
+    key: "level",
+    label: "Livello",
+    type: "select",
+    options: ["1", "1b", "1.1", "1.2", "1.3", "2", "2.1", "2.2", "3", "3.1", "3.2", "4", "4.1", "4.2", "5", "5.1", "5.2", "6", "6.1", "6.2"].map(
+      (value) => [value, value],
+    ),
+    hint: "3.1 = fino a 720p30; 4 = 1080p.",
+  },
+  { key: "pix_fmt", label: "Formato pixel", type: "text" },
+  {
+    key: "auto_height",
+    label: "Altezza automatica",
+    type: "select",
+    numeric: true,
+    options: [["0", "Disattiva"], ...HEIGHT_OPTIONS.map((value) => [value, `${value}px`])],
+    dynamicOptionLabel: (value) => `${value}px`,
+    hint: "Se il sorgente è più alto scende a questa altezza (aspetto mantenuto).",
+  },
+  {
+    key: "scale",
+    label: "Scala manuale",
+    type: "text",
+    allowEmpty: true,
+    placeholder: "es. scale=-2:360",
+    hint: "Filtro di scala; se compilato vince sull'altezza automatica.",
+  },
+  {
+    key: "denoise",
+    label: "Denoise",
+    type: "text",
+    allowEmpty: true,
+    placeholder: "vuoto = disattivo",
+    hint: "Default <code>hqdn3d=2:2:8:8</code> (leggero).",
+  },
+  {
+    key: "x264_extra",
+    label: "Opzioni x264 extra",
+    type: "text",
+    allowEmpty: true,
+    placeholder: "es. -tune film",
+    hint: "Coppie <code>-opzione valore</code>.",
+  },
+  {
+    key: "audio_codec",
+    label: "Codec audio",
+    type: "select",
+    options: [
+      ["libopus", "Opus (libopus)"],
+      ["aac", "AAC"],
+    ],
+  },
+  { key: "audio_bitrate", label: "Bitrate audio", type: "text", placeholder: "48k" },
+  {
+    key: "audio_channels",
+    label: "Canali audio",
+    type: "select",
+    numeric: true,
+    options: [
+      ["1", "1 — mono"],
+      ["2", "2 — stereo"],
+    ],
+  },
+  {
+    key: "audio_sample_rate",
+    label: "Frequenza audio",
+    type: "select",
+    numeric: true,
+    options: ["48000", "44100", "32000", "24000", "22050", "16000", "12000", "8000"].map((value) => [value, `${value} Hz`]),
+    hint: "Opus supporta solo 48000 e sottomultipli.",
+  },
+  { key: "threads", label: "Thread ffmpeg", type: "number", min: 0, max: 256, hint: "0 = automatico (tutti i core)." },
+  { key: "faststart", label: "Faststart (moov all'inizio, solo MP4)", type: "checkbox" },
+  { key: "keep_metadata", label: "Copia metadati e capitoli", type: "checkbox" },
+  { key: "overwrite", label: "Sovrascrivi gli output già presenti", type: "checkbox" },
+];
+
+const SECTION_LABEL = { av1: "AV1", h264: "H264" };
+
+/** I job creati prima della sezione H264 non hanno `codec`: sono AV1. */
+function codecOf(job) {
+  return job.params?.codec === "h264" ? "h264" : "av1";
+}
 
 const JOB_STATUS_LABEL = {
   pending: "in attesa",
@@ -269,6 +404,73 @@ function writeParams(root, params) {
   applyModeVisibility(root);
 }
 
+/** Nodo `.field` per la definizione di un campo, con il nome DOM indicato. */
+function fieldNode(field, name) {
+  const node = document.createElement("div");
+  node.className = ["field", field.type === "checkbox" ? "checkbox" : "", field.key === "mode" ? "mode-field" : ""]
+    .filter(Boolean)
+    .join(" ");
+  if (field.type === "select") {
+    const options = field.options
+      .map(([value, label]) => `<option value="${value}">${label}</option>`)
+      .join("");
+    node.innerHTML = `<label>${field.label}</label><select name="${name}">${options}</select>`;
+  } else if (field.type === "checkbox") {
+    node.innerHTML = `<label><input type="checkbox" name="${name}" /> ${field.label}</label>`;
+  } else {
+    const attributes = [
+      field.min !== undefined ? `min="${field.min}"` : "",
+      field.max !== undefined ? `max="${field.max}"` : "",
+      field.step !== undefined ? `step="${field.step}"` : "",
+      field.placeholder ? `placeholder="${field.placeholder}"` : "",
+    ]
+      .filter(Boolean)
+      .join(" ");
+    node.innerHTML = `<label>${field.label}</label><input type="${field.type}" name="${name}" ${attributes} />`;
+  }
+  if (field.hint) {
+    node.insertAdjacentHTML("beforeend", `<small>${field.hint}</small>`);
+  }
+  return node;
+}
+
+function fillH264Grid(grid) {
+  for (const field of H264_FIELDS) {
+    grid.appendChild(fieldNode(field, `h264_${field.key}`));
+  }
+}
+
+/** Legge i campi H264 di un contenitore; i vuoti non ammessi tornano al default. */
+function readH264(root) {
+  const fallback = store.defaults?.params?.h264 ?? {};
+  const h264 = {};
+  for (const field of H264_FIELDS) {
+    const input = root.querySelector(`[name="h264_${field.key}"]`);
+    if (!input) continue;
+    let value;
+    if (field.type === "checkbox") value = input.checked;
+    else if (field.type === "number" || field.numeric) value = input.value === "" ? null : Number(input.value);
+    else value = input.value.trim();
+    if ((value === null || value === "") && !field.allowEmpty) value = fallback[field.key];
+    h264[field.key] = value;
+  }
+  return h264;
+}
+
+function writeH264(root, h264) {
+  for (const field of H264_FIELDS) {
+    const input = root.querySelector(`[name="h264_${field.key}"]`);
+    if (!input) continue;
+    const value = h264?.[field.key];
+    if (field.type === "checkbox") {
+      input.checked = Boolean(value);
+    } else {
+      if (field.dynamicOptionLabel) ensureOption(input, value, field.dynamicOptionLabel);
+      input.value = value === null || value === undefined ? "" : value;
+    }
+  }
+}
+
 /** Mostra solo i campi pertinenti alla modalità selezionata. */
 function applyModeVisibility(root) {
   const mode = root.querySelector('[name="mode"]')?.value ?? "crf";
@@ -278,8 +480,31 @@ function applyModeVisibility(root) {
   });
 }
 
+/** Editor dei parametri di un job H264: simultanee più i campi dello script. */
+function buildH264Editor(job) {
+  const wrapper = document.createElement("div");
+  wrapper.innerHTML = `
+    <div class="grid"></div>
+    <div class="actions" style="margin-top:0.9rem">
+      <button type="button" class="button primary" data-action="save-params">Salva parametri</button>
+      <button type="button" class="button" data-action="cancel-params">Annulla</button>
+    </div>`;
+  const grid = wrapper.querySelector(".grid");
+  const concurrency = document.createElement("div");
+  concurrency.className = "field";
+  concurrency.innerHTML = `
+    <label>Conversioni simultanee</label>
+    <input type="number" name="concurrency" min="1" max="64" value="${job.concurrency}" />
+    <small>1 = i file vengono convertiti in sequenza.</small>`;
+  grid.appendChild(concurrency);
+  fillH264Grid(grid);
+  writeH264(wrapper, job.params.h264);
+  return wrapper;
+}
+
 /** Costruisce l'editor dei parametri di un job già esistente. */
 function buildParamsEditor(job) {
+  if (codecOf(job) === "h264") return buildH264Editor(job);
   const wrapper = document.createElement("div");
   wrapper.innerHTML = `
     <div class="grid"></div>
@@ -306,38 +531,9 @@ function buildParamsEditor(job) {
   grid.appendChild(suffix);
 
   for (const field of PARAM_FIELDS) {
-    const node = document.createElement("div");
-    node.className = [
-      "field",
-      field.type === "checkbox" ? "checkbox" : "",
-      field.key === "mode" ? "mode-field" : "",
-    ]
-      .filter(Boolean)
-      .join(" ");
+    const node = fieldNode(field, field.key);
     const modes = field.modes ?? (field.mode ? [field.mode] : []);
     if (modes.length) node.dataset.mode = modes.join(" ");
-
-    if (field.type === "select") {
-      const options = field.options
-        .map(([value, label]) => `<option value="${value}">${label}</option>`)
-        .join("");
-      node.innerHTML = `<label>${field.label}</label><select name="${field.key}">${options}</select>`;
-    } else if (field.type === "checkbox") {
-      node.innerHTML = `<label><input type="checkbox" name="${field.key}" /> ${field.label}</label>`;
-    } else {
-      const attributes = [
-        field.min !== undefined ? `min="${field.min}"` : "",
-        field.max !== undefined ? `max="${field.max}"` : "",
-        field.step !== undefined ? `step="${field.step}"` : "",
-        field.placeholder ? `placeholder="${field.placeholder}"` : "",
-      ]
-        .filter(Boolean)
-        .join(" ");
-      node.innerHTML = `<label>${field.label}</label><input type="${field.type}" name="${field.key}" ${attributes} />`;
-    }
-    if (field.hint) {
-      node.insertAdjacentHTML("beforeend", `<small>${field.hint}</small>`);
-    }
     grid.appendChild(node);
   }
 
@@ -355,10 +551,18 @@ function selectionFor(jobId) {
 
 function render() {
   const container = element("jobs");
-  const jobs = [...store.jobs.values()].sort(
-    (left, right) => new Date(right.created_at) - new Date(left.created_at),
-  );
-  element("empty-state").classList.toggle("hidden", jobs.length > 0);
+  const all = [...store.jobs.values()];
+  for (const section of Object.keys(SECTION_LABEL)) {
+    const count = all.filter((job) => codecOf(job) === section).length;
+    document.querySelector(`[data-count="${section}"]`).textContent = count ? `(${count})` : "";
+  }
+  // Ogni sezione mostra solo i propri job.
+  const jobs = all
+    .filter((job) => codecOf(job) === store.section)
+    .sort((left, right) => new Date(right.created_at) - new Date(left.created_at));
+  const empty = element("empty-state");
+  empty.textContent = `Nessun job ${SECTION_LABEL[store.section]}. Crea il primo job per iniziare.`;
+  empty.classList.toggle("hidden", jobs.length > 0);
 
   container.replaceChildren();
   for (const job of jobs) {
@@ -387,12 +591,7 @@ function renderJob(job) {
     counts.failed ? `${counts.failed} falliti` : null,
     counts.cancelled ? `${counts.cancelled} annullati` : null,
     `simultanee: ${job.concurrency}`,
-    job.params.mode === "target_size"
-      ? `target ${job.params.target_size_mb ?? "?"} MB · preset ${job.params.preset}`
-      : `CRF ${job.params.crf} · preset ${job.params.preset}`,
-    job.params.scale_height === 0
-      ? "dimensione originale"
-      : `altezza ${job.params.scale_height}px`,
+    ...paramsSummary(job),
     `creato ${formatDateTime(job.created_at)}`,
   ]
     .filter(Boolean)
@@ -425,6 +624,30 @@ function renderJob(job) {
     ...job.files.map((file, index) => renderFileRow(job, file, index)),
   );
   return node;
+}
+
+/** Riassunto dei parametri principali nella riga dei metadati del job. */
+function paramsSummary(job) {
+  const params = job.params;
+  if (codecOf(job) === "h264") {
+    const h264 = params.h264 ?? {};
+    return [
+      `H.264 CRF ${h264.crf} · preset ${h264.preset}`,
+      h264.scale
+        ? `scala ${h264.scale}`
+        : h264.auto_height
+          ? `altezza max ${h264.auto_height}px`
+          : "dimensione originale",
+      `${h264.audio_codec}@${h264.audio_bitrate}`,
+      String(h264.container ?? "mp4").toUpperCase(),
+    ];
+  }
+  return [
+    params.mode === "target_size"
+      ? `target ${params.target_size_mb ?? "?"} MB · preset ${params.preset}`
+      : `CRF ${params.crf} · preset ${params.preset}`,
+    params.scale_height === 0 ? "dimensione originale" : `altezza ${params.scale_height}px`,
+  ];
 }
 
 function renderFileRow(job, file, index) {
@@ -679,9 +902,14 @@ async function handleJobAction(action, jobId, node, event) {
       const editor = node.querySelector('[data-field="params-editor"]');
       const concurrency = Number(editor.querySelector('[name="concurrency"]').value);
       try {
+        // Ogni sezione modifica solo i propri campi: gli altri restano quelli del job.
+        const params =
+          codecOf(job) === "h264"
+            ? { ...job.params, h264: readH264(editor) }
+            : { ...readParams(editor), codec: "av1", h264: job.params.h264 };
         const updated = await api(`/api/jobs/${jobId}`, {
           method: "PATCH",
-          body: JSON.stringify({ params: readParams(editor), concurrency }),
+          body: JSON.stringify({ params, concurrency }),
         });
         store.editing.delete(jobId);
         upsertJob(updated);
@@ -896,12 +1124,16 @@ function bindNewJobForm() {
   form.addEventListener("submit", async (submit) => {
     submit.preventDefault();
     const concurrency = Number(element("job-concurrency").value) || store.defaults.concurrency;
+    const params =
+      store.section === "h264"
+        ? { ...paramsFromDefaults(), codec: "h264", h264: readH264(form) }
+        : { ...readParams(form), codec: "av1", h264: paramsFromDefaults().h264 };
     try {
       const created = await api("/api/jobs", {
         method: "POST",
         body: JSON.stringify({
           name: element("job-name").value,
-          params: readParams(form),
+          params,
           concurrency,
         }),
       });
@@ -921,7 +1153,30 @@ function bindNewJobForm() {
 function resetNewJobForm() {
   const form = element("new-job-form");
   writeParams(form, paramsFromDefaults());
+  writeH264(form, paramsFromDefaults().h264);
   element("job-concurrency").value = store.defaults.concurrency;
+}
+
+/** Attiva una sezione: schede, campi del form di creazione ed elenco dei job. */
+function applySection(section) {
+  store.section = section;
+  localStorage.setItem("section", section);
+  document.querySelectorAll(".section-tab").forEach((tab) => {
+    const active = tab.dataset.section === section;
+    tab.classList.toggle("active", active);
+    tab.setAttribute("aria-pressed", String(active));
+  });
+  element("new-job-form")
+    .querySelectorAll("[data-codec]")
+    .forEach((node) => node.classList.toggle("hidden", node.dataset.codec !== section));
+  element("new-job-title").textContent = `Nuovo job di conversione ${SECTION_LABEL[section]}`;
+  render();
+}
+
+function bindSections() {
+  document.querySelectorAll(".section-tab").forEach((tab) => {
+    tab.addEventListener("click", () => applySection(tab.dataset.section));
+  });
 }
 
 function bindDelegatedEvents() {
@@ -1003,6 +1258,7 @@ async function main() {
     if (event.key === "Escape") closeLog();
   });
 
+  fillH264Grid(element("h264-grid"));
   try {
     store.defaults = await api("/api/defaults");
     resetNewJobForm();
@@ -1013,6 +1269,8 @@ async function main() {
 
   bindNewJobForm();
   bindDelegatedEvents();
+  bindSections();
+  applySection(store.section);
 
   try {
     const jobs = await api("/api/jobs");

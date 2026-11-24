@@ -40,6 +40,10 @@ parte SSH: ffmpeg viene eseguito nello stesso container del servizio.
 - Log applicativi strutturati JSON.
 - Misura VMAF opzionale sull'output definitivo, senza modificarlo.
 - Modalità **Analisi VMAF + Qualità Costante**, selezionabile via API o frontend.
+- Sezione **H264** nel frontend (schede AV1 / H264 nella barra in alto): job che
+  riproducono `convert_h264.sh` (libx264 + Opus, suffisso `_opt`, downscale
+  automatico a 480p, denoise `hqdn3d`) con tutti i parametri dello script
+  modificabili per job. Dettagli in [docs/api.md](docs/api.md).
 - Frontend protetto da basic auth con credenziali da configurazione.
 
 ## Requisiti
@@ -103,8 +107,8 @@ passarla al `Dockerfile` applicativo:
 
 ```bash
 docker build -f Dockerfile.ffmpeg-svtav1 \
-  -t local/ffmpeg-svtav1:9.0.2-svt4.2.0-vmaf3.2.1 .
-docker build --build-arg FFMPEG_IMAGE=local/ffmpeg-svtav1:9.0.2-svt4.2.0-vmaf3.2.1 \
+  -t local/ffmpeg-svtav1:9.0.2-svt4.2.0-vmaf3.2.1-x264 .
+docker build --build-arg FFMPEG_IMAGE=local/ffmpeg-svtav1:9.0.2-svt4.2.0-vmaf3.2.1-x264 \
   -t av1webconverter:local .
 ```
 
@@ -456,7 +460,7 @@ molto lenta, ridurre il preset oppure il numero di segmenti per ogni CRF.
 Oggi il formato previsto è MP4. La lista `jobs.allowed_extensions` include già
 altri contenitori (`mov`, `mkv`, `avi`, `webm`, `m4v`, `ts`, `mpg`, `mpeg`,
 `wmv`): l'input viene passato a ffmpeg senza assunzioni sul contenitore, quindi
-per abilitarne altri basta aggiungerli in configurazione. L'output è sempre MP4
+per abilitarne altri basta aggiungerli in configurazione. Nella sezione AV1 l'output è sempre MP4
 con video AV1 e audio Opus. Ogni traccia audio viene ridotta a stereo, il mono
 resta mono: libopus rifiuta il 5.1(side) di AC3, E-AC3 e DTS, e a 48 kbit/s uno
 stereo suona meglio di sei canali compressi.

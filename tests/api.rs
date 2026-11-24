@@ -995,3 +995,54 @@ async fn lo_stream_sse_pubblica_gli_eventi_dei_job() {
     }
     panic!("evento job_updated non ricevuto; ricevuto: {buffer}");
 }
+
+#[tokio::test]
+async fn i_default_espongono_la_sezione_h264() {
+    let server = common::start().await;
+    let defaults: serde_json::Value = server
+        .client
+        .get(server.url("/api/defaults"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(defaults["params"]["codec"], "av1");
+    let h264 = &defaults["params"]["h264"];
+    assert_eq!(h264["suffix"], "_opt");
+    assert_eq!(h264["crf"], 27);
+    assert_eq!(h264["preset"], "slow");
+    assert_eq!(h264["denoise"], "hqdn3d=2:2:8:8");
+    assert_eq!(h264["auto_height"], 480);
+}
+
+#[tokio::test]
+async fn i_parametri_h264_non_validi_sono_rifiutati() {
+    let server = common::start().await;
+    for h264 in [
+        json!({ "crf": 52 }),
+        json!({ "preset": "lentissimo" }),
+        json!({ "x264_extra": "-i /etc/passwd" }),
+        json!({ "x264_extra": "uscita.mp4" }),
+        json!({ "denoise": "movie=/etc/passwd" }),
+        json!({ "audio_channels": 6 }),
+        json!({ "campo_sconosciuto": 1 }),
+    ] {
+        let response = server
+            .client
+            .post(server.url("/api/jobs"))
+            .json(&json!({
+                "name": "h264 non valido",
+                "params": { "codec": "h264", "h264": h264 }
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert!(
+            response.status() == 400 || response.status() == 422,
+            "parametri accettati: {h264} ({})",
+            response.status()
+        );
+    }
+}

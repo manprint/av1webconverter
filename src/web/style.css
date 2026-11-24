@@ -841,3 +841,52 @@ table.files tr.drop-after td {
     gap: 0.5rem;
   }
 }
+
+/* Sezioni AV1 / H264: ogni sezione mostra solo i propri job. */
+.sections {
+  display: flex;
+  gap: 0.25rem;
+  padding: 0.2rem;
+  background: var(--surface-alt);
+  border: 1px solid var(--border);
+  border-radius: 9px;
+}
+
+.section-tab {
+  border: 0;
+  background: transparent;
+  color: var(--text-muted);
+  font: inherit;
+  font-size: 0.85rem;
+  font-weight: 600;
+  padding: 0.35rem 0.9rem;
+  border-radius: 7px;
+  cursor: pointer;
+}
+
+.section-tab:hover {
+  color: var(--text);
+}
+
+.section-tab.active {
+  background: var(--accent);
+  color: var(--accent-text);
+}
+
+.section-count {
+  font-size: 0.72rem;
+  font-weight: 500;
+  opacity: 0.8;
+}
+
+.section-count:empty {
+  display: none;
+}
+
+@media (max-width: 720px) {
+  .sections {
+    order: 3;
+    width: 100%;
+    justify-content: center;
+  }
+}

@@ -148,6 +148,42 @@ le sonde: due passaggi per ogni sonda, oltre alla codifica finale.
 Quando `measure_vmaf` è attivo, `progress.total_passes` include anche il
 passaggio della misura.
 
+#### Sezione H264
+
+`params.codec` sceglie la sezione del job: `av1` (default, anche per i job
+persistiti prima della sezione H264) o `h264`. Un job `h264` ignora i campi
+AV1 (`mode`, `crf`, `suffix`, `overwrite`, `measure_vmaf`, …) e usa solo
+`params.h264`, che riproduce la sezione CONFIG di `convert_h264.sh`:
+
+| Parametro | Default | Valori | Opzione ffmpeg |
+| --------- | ------- | ------ | -------------- |
+| `suffix` | `_opt` | ASCII `[A-Za-z0-9._-]`, max 128 | nome output |
+| `container` | `mp4` | `mp4`, `mkv` | estensione e muxer |
+| `overwrite` | `false` | | output esistente saltato |
+| `crf` | `27` | `0..=51` | `-crf` |
+| `preset` | `slow` | `ultrafast`..`placebo` | `-preset` |
+| `gop` | `240` | `1..=3000` | `-g` |
+| `keyint_min` | `24` | `1..=gop` | `-keyint_min` |
+| `aq_mode` | `3` | `0..=3` | `-x264-params aq-mode=N` |
+| `profile` | `high` | `baseline`, `main`, `high`, `high10`, `high422`, `high444` | `-profile:v` |
+| `level` | `3.1` | livelli H.264 (`1`..`6.2`) | `-level` |
+| `pix_fmt` | `yuv420p` | | `-pix_fmt` |
+| `denoise` | `hqdn3d=2:2:8:8` | filtro, vuoto = off | `-vf` |
+| `x264_extra` | `""` | coppie `-opzione valore` da lista chiusa | accodate |
+| `auto_height` | `480` | `0` (off) o `16..=4320` | `scale=-2:H:flags=lanczos` se il sorgente è più alto |
+| `scale` | `""` | filtro, vince su `auto_height` | `-vf` |
+| `audio_codec` | `libopus` | `libopus`, `aac` | `-c:a` |
+| `audio_bitrate` | `48k` | | `-b:a` |
+| `audio_channels` | `2` | `1`, `2` | `-ac` |
+| `audio_sample_rate` | `48000` | libopus: 48000 e sottomultipli | `-ar` |
+| `faststart` | `true` | solo mp4 | `-movflags +faststart` |
+| `threads` | `0` | `0` (auto) `..=256` | `-threads` |
+| `keep_metadata` | `true` | | `-map_metadata 0 -map_chapters 0` |
+
+`x264_extra` accetta solo opzioni di una lista chiusa (`tune`, `x264-params`,
+`bf`, `refs`, `deblock`, `maxrate`, `bufsize`, …) con valori senza `/`: un token
+isolato diventerebbe un file di output. Valori non validi fanno rispondere `400`.
+
 ### `GET /api/jobs/{job_id}`
 
 Un singolo job.

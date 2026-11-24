@@ -12,6 +12,10 @@ ARG DAV1D_VERSION=1.5.4
 ARG DAV1D_SHA256=686616b7c69eb88d44459391ab25cac13b6647a3b288835c5784e71c1514a5c5
 ARG OPUS_VERSION=1.6.1
 ARG OPUS_SHA256=6ffcb593207be92584df15b32466ed64bbec99109f007c82205f0194572411a1
+# x264 non pubblica tarball di release: si usa l'archivio del commit in testa
+# al ramo stable, fissato da hash e checksum.
+ARG X264_COMMIT=b35605ace3ddf7c1a5d67a2eb553f034aef41d55
+ARG X264_SHA256=6eeb82934e69fd51e043bd8c5b0d152839638d1ce7aa4eea65a3fedcf83ff224
 
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
@@ -101,6 +105,22 @@ RUN curl -fL --retry 5 --retry-all-errors --retry-delay 5 \
     && make -j"$(nproc)" \
     && make install
 
+# libx264 serve alla sezione H264 (port di convert_h264.sh).
+RUN curl -fL --retry 5 --retry-all-errors --retry-delay 5 \
+        -o x264.tar.bz2 \
+        "https://code.videolan.org/videolan/x264/-/archive/${X264_COMMIT}/x264-${X264_COMMIT}.tar.bz2" \
+    && printf '%s  %s\n' "${X264_SHA256}" x264.tar.bz2 | sha256sum -c - \
+    && tar -xf x264.tar.bz2 \
+    && cd "x264-${X264_COMMIT}" \
+    && ./configure \
+        --prefix=/opt/ffmpeg \
+        --libdir=/opt/ffmpeg/lib \
+        --enable-static \
+        --enable-pic \
+        --disable-cli \
+    && make -j"$(nproc)" \
+    && make install
+
 ENV PKG_CONFIG_PATH=/opt/ffmpeg/lib/pkgconfig
 
 RUN curl -fL --retry 5 --retry-all-errors --retry-delay 5 \
@@ -118,10 +138,12 @@ RUN curl -fL --retry 5 --retry-all-errors --retry-delay 5 \
         --disable-network \
         --disable-shared \
         --enable-static \
+        --enable-gpl \
         --enable-libdav1d \
         --enable-libopus \
         --enable-libsvtav1 \
         --enable-libvmaf \
+        --enable-libx264 \
         --extra-cflags="-I/opt/ffmpeg/include" \
         --extra-ldflags="-L/opt/ffmpeg/lib" \
         --extra-libs="-lpthread -lm -lstdc++" \
@@ -136,12 +158,13 @@ ARG SVT_AV1_VERSION=4.2.0
 ARG VMAF_VERSION=3.2.1
 ARG DAV1D_VERSION=1.5.4
 ARG OPUS_VERSION=1.6.1
+ARG X264_COMMIT=b35605ace3ddf7c1a5d67a2eb553f034aef41d55
 
 COPY --from=builder /usr/local/bin/ffmpeg /usr/local/bin/ffmpeg
 COPY --from=builder /usr/local/bin/ffprobe /usr/local/bin/ffprobe
 
 LABEL org.opencontainers.image.title="FFmpeg with current SVT-AV1"
-LABEL org.opencontainers.image.description="FFmpeg ${FFMPEG_VERSION}, SVT-AV1 ${SVT_AV1_VERSION}, libvmaf ${VMAF_VERSION}, dav1d ${DAV1D_VERSION}, libopus ${OPUS_VERSION} statico"
+LABEL org.opencontainers.image.description="FFmpeg ${FFMPEG_VERSION}, SVT-AV1 ${SVT_AV1_VERSION}, libvmaf ${VMAF_VERSION}, dav1d ${DAV1D_VERSION}, libopus ${OPUS_VERSION}, x264 ${X264_COMMIT} statico (GPL)"
 LABEL org.opencontainers.image.source="https://ffmpeg.org/, https://gitlab.com/AOMediaCodec/SVT-AV1, https://github.com/Netflix/vmaf and https://code.videolan.org/videolan/dav1d"
 LABEL org.opencontainers.image.version="${FFMPEG_VERSION}-svt${SVT_AV1_VERSION}-vmaf${VMAF_VERSION}-dav1d${DAV1D_VERSION}"
 

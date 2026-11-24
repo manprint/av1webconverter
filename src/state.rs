@@ -476,12 +476,17 @@ pub fn unique_stored_name(original_name: &str, existing: &[String]) -> String {
 
 /// Nome dell'output convertito, con il suffisso scelto per il job.
 pub fn output_name_for(stored_name: &str, suffix: &str) -> String {
+    output_name_with_extension(stored_name, suffix, "mp4")
+}
+
+/// Come `output_name_for`, con l'estensione del contenitore scelto.
+pub fn output_name_with_extension(stored_name: &str, suffix: &str, extension: &str) -> String {
     let stem = stored_name
         .rsplit_once('.')
         .map(|(stem, _)| stem)
         .filter(|stem| !stem.is_empty())
         .unwrap_or(stored_name);
-    format!("{stem}{suffix}.mp4")
+    format!("{stem}{suffix}.{extension}")
 }
 
 pub async fn remove_dir_if_present(path: &Path) {

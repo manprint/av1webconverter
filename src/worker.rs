@@ -13,14 +13,15 @@ use futures::StreamExt;
 use time::OffsetDateTime;
 use uuid::Uuid;
 
-use crate::config::{fps_plausibile, EncodingMode, EncodingParams};
+use crate::config::{fps_plausibile, Codec, EncodingMode, EncodingParams};
 use crate::error::{ApiError, ApiResult};
 use crate::events::Event;
 use crate::ffmpeg::encode::{
     build_crf_args, build_remux_args, build_two_pass_args, color_tag_filter, compute_video_bitrate,
     run_ffmpeg, total_passes, FfmpegEvent, RunOutcome,
 };
-use crate::ffmpeg::probe::probe;
+use crate::ffmpeg::h264::{build_h264_args, scale_filter as h264_scale_filter};
+use crate::ffmpeg::probe::{probe, MediaInfo};
 use crate::ffmpeg::progress::{format_clock, format_progress_line, format_size, ProgressParser};
 use crate::ffmpeg::vmaf::{
     build_probe_args, build_vmaf_args, crf_da_testare, modello_vmaf_effettivo, parse_vmaf_log,
@@ -30,7 +31,7 @@ use crate::models::{
     FileStatus, Job, JobStatus, RisultatoCrf, SegmentoAnalisiPersistito, VmafAnalysis,
     VmafMeasurement,
 };
-use crate::state::{output_name_for, remove_file_if_present, JobHandle, SharedState};
+use crate::state::{remove_file_if_present, JobHandle, SharedState};
 
 /// Avvia il worker del job in background.
 ///
@@ -245,10 +246,10 @@ async fn convert_file(state: &SharedState, handle: &Arc<JobHandle>, file_id: Uui
     tokio::fs::create_dir_all(&output_dir)
         .await
         .context("creazione cartella di output del job")?;
-    let output_path = output_dir.join(output_name_for(&stored_name, &params.suffix));
+    let output_path = output_dir.join(params.output_name(&stored_name));
 
     // Come negli script: un output già presente non viene sovrascritto.
-    if output_path.exists() && !params.overwrite {
+    if output_path.exists() && !params.overwrite_effective() {
         let size = tokio::fs::metadata(&output_path)
             .await
             .map(|meta| meta.len())
@@ -294,6 +295,19 @@ async fn convert_file(state: &SharedState, handle: &Arc<JobHandle>, file_id: Uui
         ),
     )
     .await;
+    if params.codec == Codec::H264 {
+        return convert_h264(
+            state,
+            handle,
+            file_id,
+            &params,
+            &info,
+            &input_path,
+            &output_path,
+            &mut cancel,
+        )
+        .await;
+    }
     let gop = params.effective_keyint(info.frame_rate);
     log_line(
         state,
@@ -539,6 +553,189 @@ async fn convert_file(state: &SharedState, handle: &Arc<JobHandle>, file_id: Uui
     )
     .await;
     Ok(())
+}
+
+/// Sezione H264: la conversione di `convert_h264.sh` (libx264 + audio, un solo
+/// passaggio), scritta in un file temporaneo e pubblicata con una rinomina
+/// come la catena AV1, così l'output definitivo compare solo completo.
+#[allow(clippy::too_many_arguments)]
+async fn convert_h264(
+    state: &SharedState,
+    handle: &Arc<JobHandle>,
+    file_id: Uuid,
+    params: &EncodingParams,
+    info: &MediaInfo,
+    input_path: &Path,
+    output_path: &Path,
+    cancel: &mut tokio::sync::watch::Receiver<bool>,
+) -> Result<()> {
+    let job_id = handle.id;
+    let h264 = &params.h264;
+
+    let temp_dir = state.temp_dir();
+    tokio::fs::create_dir_all(&temp_dir)
+        .await
+        .context("creazione cartella temporanea")?;
+    let temp_output = temp_dir.join(format!(".h264-{file_id}.{}", h264.container.extension()));
+    let guard = TempFiles::new(
+        vec![temp_output.clone()],
+        temp_dir.join(format!(".h264-{file_id}")),
+    );
+
+    if let Some(filter) = h264_scale_filter(h264, info) {
+        let line = if h264.scale.is_empty() {
+            format!(
+                "downscale: {}x{} -> {}p (larghezza auto, AR invariato)",
+                info.width.unwrap_or(0),
+                info.height.unwrap_or(0),
+                h264.auto_height
+            )
+        } else {
+            format!("scala manuale: {filter}")
+        };
+        log_line(state, job_id, file_id, &line).await;
+    }
+    if !info.has_audio() {
+        log_line(state, job_id, file_id, "ATTENZIONE: nessuna traccia audio").await;
+    }
+    let input_size = tokio::fs::metadata(input_path)
+        .await
+        .map(|meta| meta.len())
+        .unwrap_or(0);
+    log_line(
+        state,
+        job_id,
+        file_id,
+        &format!(
+            "IN : {}  ({}, {:.1}s)",
+            input_path.display(),
+            format_size(input_size),
+            info.duration_seconds
+        ),
+    )
+    .await;
+    log_line(
+        state,
+        job_id,
+        file_id,
+        &format!("OUT: {}", output_path.display()),
+    )
+    .await;
+    log_line(
+        state,
+        job_id,
+        file_id,
+        &format!(
+            "CFG: crf={} preset={} g={} aq={} dn='{}' audio={}@{}",
+            h264.crf,
+            h264.preset,
+            h264.gop,
+            h264.aq_mode,
+            h264.denoise,
+            h264.audio_codec,
+            h264.audio_bitrate
+        ),
+    )
+    .await;
+
+    let started = std::time::Instant::now();
+    let args = build_h264_args(
+        h264,
+        params.progress_interval,
+        info,
+        input_path,
+        &temp_output,
+    );
+    let parser = ProgressParser::new(info.duration_seconds, info.estimated_frames, 1, 1);
+    let outcome = run_progress_run(state, handle, file_id, &args, parser, cancel)
+        .await
+        .context("codifica H.264")?;
+    if outcome == RunOutcome::Cancelled {
+        log_line(
+            state,
+            job_id,
+            file_id,
+            "Conversione interrotta su richiesta",
+        )
+        .await;
+        cancel_with_partial(
+            state,
+            handle,
+            file_id,
+            output_path,
+            &temp_output,
+            &temp_output,
+        )
+        .await;
+        return Ok(());
+    }
+
+    let encoded_size = tokio::fs::metadata(&temp_output)
+        .await
+        .map(|meta| meta.len())
+        .unwrap_or(0);
+    if encoded_size == 0 {
+        anyhow::bail!("la codifica ha prodotto un file vuoto");
+    }
+    tokio::fs::rename(&temp_output, output_path)
+        .await
+        .context("spostamento del file convertito nella cartella di output")?;
+    let final_size = tokio::fs::metadata(output_path)
+        .await
+        .map(|meta| meta.len())
+        .unwrap_or(0);
+
+    let seconds = started.elapsed().as_secs();
+    log_line(
+        state,
+        job_id,
+        file_id,
+        &format!(
+            "size: {} -> {}  ({}, {})  in {}m{}s",
+            format_size(input_size),
+            format_size(final_size),
+            variazione_percentuale(input_size, final_size),
+            variazione_mb(input_size, final_size),
+            seconds / 60,
+            seconds % 60
+        ),
+    )
+    .await;
+    log_line(
+        state,
+        job_id,
+        file_id,
+        &format!("fatto: {}", output_path.display()),
+    )
+    .await;
+    drop(guard);
+
+    finish_file(
+        state,
+        handle,
+        file_id,
+        FileStatus::Completed,
+        Some(output_path.to_path_buf()),
+        Some(final_size),
+        None,
+        None,
+        None,
+    )
+    .await;
+    Ok(())
+}
+
+/// Variazione di dimensione come la stampa lo script: `%+.1f%%`.
+fn variazione_percentuale(prima: u64, dopo: u64) -> String {
+    if prima == 0 {
+        return "N/D".to_string();
+    }
+    format!("{:+.1}%", (dopo as f64 / prima as f64 - 1.0) * 100.0)
+}
+
+/// Variazione in MiB, come `(b-a)/1048576` dello script.
+fn variazione_mb(prima: u64, dopo: u64) -> String {
+    format!("{:+.1} MB", (dopo as f64 - prima as f64) / 1_048_576.0)
 }
 
 fn nota_modello_hfr(effettivo: &str, configurato: &str) -> String {

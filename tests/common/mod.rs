@@ -420,3 +420,17 @@ pub async fn wait_for_job_status(
         tokio::time::sleep(Duration::from_millis(250)).await;
     }
 }
+
+/// I test della sezione H264 richiedono libx264 e libopus.
+pub fn ffmpeg_with_libx264() -> bool {
+    let encoders = std::process::Command::new("ffmpeg")
+        .args(["-hide_banner", "-encoders"])
+        .output();
+    match encoders {
+        Ok(output) => {
+            let text = String::from_utf8_lossy(&output.stdout);
+            output.status.success() && text.contains("libx264") && text.contains("libopus")
+        }
+        Err(_) => false,
+    }
+}

@@ -49,6 +49,19 @@ Riproduce `start_av1_docker.sh`, senza la parte SSH:
 Un output già presente viene saltato (stato `skipped`) a meno che `overwrite` sia
 attivo — come negli script di riferimento.
 
+### Sezione H264
+
+I job con `params.codec = "h264"` seguono `convert_h264.sh` invece della
+catena AV1 (`src/ffmpeg/h264.rs`, `convert_h264` in `src/worker.rs`): dopo lo
+stesso `ffprobe`, un solo passaggio `libx264` con prima traccia video, prima
+traccia audio (`-ac`/`-ar` riducono a mono/stereo) o `-an`, metadati e
+capitoli, `-vf` con scala automatica sopra `auto_height` e denoise. L'output va
+in un temporaneo `.h264-<file_id>.<mp4|mkv>` e viene rinominato in
+`out/<job_id>/<stem><suffix>.<container>`; niente remux, niente VMAF. Il log
+riporta le righe `IN`/`OUT`/`CFG`/`size` dello script. Diversamente dallo
+script, `scale` non vuoto viene davvero applicato: nello script disattivava la
+scala automatica senza essere aggiunto ai filtri.
+
 Il filtro usa `reset_sar=1`, disponibile nella build FFmpeg 9.0.2 inclusa
 nell'immagine applicativa. I test end-to-end locali vengono saltati se il binario
 di sistema non espone questa opzione o l'encoder `libsvtav1`.

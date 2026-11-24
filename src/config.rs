@@ -22,11 +22,337 @@ pub enum EncodingMode {
     VmafAnalysis,
 }
 
+/// Codec di destinazione del job: la sezione AV1 (SVT-AV1) o la sezione
+/// H264, che riproduce `convert_h264.sh`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Codec {
+    #[default]
+    Av1,
+    H264,
+}
+
+/// Contenitore dell'output H.264 (`CONTAINER` dello script).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum H264Container {
+    #[default]
+    Mp4,
+    Mkv,
+}
+
+impl H264Container {
+    pub fn extension(self) -> &'static str {
+        match self {
+            Self::Mp4 => "mp4",
+            Self::Mkv => "mkv",
+        }
+    }
+
+    /// Nome del muxer ffmpeg: il file temporaneo non ha l'estensione finale
+    /// come unica garanzia del formato.
+    pub fn muxer(self) -> &'static str {
+        match self {
+            Self::Mp4 => "mp4",
+            Self::Mkv => "matroska",
+        }
+    }
+}
+
+pub const H264_PRESETS: &[&str] = &[
+    "ultrafast",
+    "superfast",
+    "veryfast",
+    "faster",
+    "fast",
+    "medium",
+    "slow",
+    "slower",
+    "veryslow",
+    "placebo",
+];
+
+pub const H264_PROFILES: &[&str] = &["baseline", "main", "high", "high10", "high422", "high444"];
+
+pub const H264_LEVELS: &[&str] = &[
+    "1", "1b", "1.1", "1.2", "1.3", "2", "2.1", "2.2", "3", "3.1", "3.2", "4", "4.1", "4.2", "5",
+    "5.1", "5.2", "6", "6.1", "6.2",
+];
+
+pub const H264_AUDIO_CODECS: &[&str] = &["libopus", "aac"];
+
+/// Frequenze accettate da libopus; aac accetta anche le altre comuni.
+const OPUS_SAMPLE_RATES: &[u32] = &[8_000, 12_000, 16_000, 24_000, 48_000];
+const AAC_SAMPLE_RATES: &[u32] = &[
+    8_000, 11_025, 12_000, 16_000, 22_050, 24_000, 32_000, 44_100, 48_000,
+];
+
+/// Opzioni ammesse in `x264_extra`. Il testo libero finisce nella riga di
+/// comando: con una lista chiusa non può aggiungere input, output o formati.
+pub const H264_EXTRA_OPTIONS: &[&str] = &[
+    "tune",
+    "x264opts",
+    "x264-params",
+    "bf",
+    "refs",
+    "b_strategy",
+    "b-pyramid",
+    "subq",
+    "me_method",
+    "me_range",
+    "trellis",
+    "psy",
+    "psy-rd",
+    "deblock",
+    "maxrate",
+    "bufsize",
+    "minrate",
+    "sc_threshold",
+    "rc-lookahead",
+    "weightp",
+    "weightb",
+    "direct-pred",
+    "partitions",
+    "mixed-refs",
+    "8x8dct",
+    "fast-pskip",
+    "mbtree",
+    "aq-strength",
+    "qcomp",
+    "qmin",
+    "qmax",
+    "coder",
+    "crf_max",
+    "nal-hrd",
+    "forced-idr",
+    "a53cc",
+];
+
+/// Parametri della sezione H264: gli stessi della sezione CONFIG di
+/// `convert_h264.sh`, con gli stessi default.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct H264Params {
+    /// `SUFFIX`: testo aggiunto al nome del file prima dell'estensione.
+    pub suffix: String,
+    /// `CONTAINER`: mp4 o mkv.
+    pub container: H264Container,
+    /// `OVERWRITE`: se falso un output già presente viene saltato.
+    pub overwrite: bool,
+    /// `CRF` di libx264 (0-51).
+    pub crf: u8,
+    /// `PRESET` di libx264 (ultrafast..placebo).
+    pub preset: String,
+    /// `GOP`: `-g`, distanza massima fra keyframe in fotogrammi.
+    pub gop: u32,
+    /// `KEYINT_MIN`: `-keyint_min`.
+    pub keyint_min: u32,
+    /// `AQ_MODE`: `-x264-params aq-mode=N` (0-3).
+    pub aq_mode: u8,
+    /// `PROFILE`: `-profile:v`.
+    pub profile: String,
+    /// `LEVEL`: `-level`.
+    pub level: String,
+    /// `PIX_FMT`: `-pix_fmt`.
+    pub pix_fmt: String,
+    /// `DENOISE`: filtro di denoise, vuoto per disattivarlo.
+    pub denoise: String,
+    /// `X264_EXTRA`: opzioni ffmpeg aggiuntive, es. `-tune film`.
+    pub x264_extra: String,
+    /// `AUTO_HEIGHT`: sopra questa altezza si scende ad essa (AR mantenuto); 0 = off.
+    pub auto_height: u32,
+    /// `SCALE`: filtro di scala manuale; se non vuoto vince su `auto_height`.
+    pub scale: String,
+    /// `ACODEC`.
+    pub audio_codec: String,
+    /// `ABITRATE`.
+    pub audio_bitrate: String,
+    /// `ACHANNELS`.
+    pub audio_channels: u8,
+    /// `ASAMPLERATE`: libopus accetta solo 48 kHz e sottomultipli.
+    pub audio_sample_rate: u32,
+    /// `FASTSTART`: `-movflags +faststart`, solo per mp4.
+    pub faststart: bool,
+    /// `THREADS`: 0 lascia decidere a ffmpeg (tutti i core).
+    pub threads: u32,
+    /// `KEEP_METADATA`: copia metadati e capitoli del sorgente.
+    pub keep_metadata: bool,
+}
+
+impl Default for H264Params {
+    fn default() -> Self {
+        Self {
+            suffix: "_opt".to_string(),
+            container: H264Container::Mp4,
+            overwrite: false,
+            crf: 27,
+            preset: "slow".to_string(),
+            gop: 240,
+            keyint_min: 24,
+            aq_mode: 3,
+            profile: "high".to_string(),
+            level: "3.1".to_string(),
+            pix_fmt: "yuv420p".to_string(),
+            denoise: "hqdn3d=2:2:8:8".to_string(),
+            x264_extra: String::new(),
+            auto_height: 480,
+            scale: String::new(),
+            audio_codec: "libopus".to_string(),
+            audio_bitrate: "48k".to_string(),
+            audio_channels: 2,
+            audio_sample_rate: 48_000,
+            faststart: true,
+            threads: 0,
+            keep_metadata: true,
+        }
+    }
+}
+
+impl H264Params {
+    pub fn validate(&self) -> Result<(), String> {
+        if !is_safe_output_suffix(&self.suffix) {
+            return Err(
+                "h264.suffix può contenere al massimo 128 caratteri ASCII tra lettere, numeri, punto, trattino e underscore"
+                    .into(),
+            );
+        }
+        if self.crf > 51 {
+            return Err("h264.crf deve essere compreso fra 0 e 51".into());
+        }
+        if !H264_PRESETS.contains(&self.preset.as_str()) {
+            return Err(format!(
+                "h264.preset non valido: {} (ammessi: {})",
+                self.preset,
+                H264_PRESETS.join(", ")
+            ));
+        }
+        if self.gop == 0 || self.gop > 3000 {
+            return Err("h264.gop deve essere compreso fra 1 e 3000".into());
+        }
+        if self.keyint_min == 0 || self.keyint_min > self.gop {
+            return Err("h264.keyint_min deve essere compreso fra 1 e il GOP".into());
+        }
+        if self.aq_mode > 3 {
+            return Err("h264.aq_mode deve essere compreso fra 0 e 3".into());
+        }
+        if !H264_PROFILES.contains(&self.profile.as_str()) {
+            return Err(format!(
+                "h264.profile non valido: {} (ammessi: {})",
+                self.profile,
+                H264_PROFILES.join(", ")
+            ));
+        }
+        if !H264_LEVELS.contains(&self.level.as_str()) {
+            return Err(format!("h264.level non valido: {}", self.level));
+        }
+        if !is_safe_ffmpeg_token(&self.pix_fmt) || self.pix_fmt.contains(' ') {
+            return Err("h264.pix_fmt contiene caratteri non ammessi".into());
+        }
+        if !self.denoise.is_empty() && !is_safe_filter(&self.denoise) {
+            return Err("h264.denoise contiene caratteri non ammessi".into());
+        }
+        if !self.scale.is_empty() && !is_safe_filter(&self.scale) {
+            return Err("h264.scale contiene caratteri non ammessi".into());
+        }
+        validate_x264_extra(&self.x264_extra)?;
+        if self.auto_height != 0 && (self.auto_height < 16 || self.auto_height > 4320) {
+            return Err(
+                "h264.auto_height deve essere 0 (disattivo) oppure compreso fra 16 e 4320".into(),
+            );
+        }
+        if !H264_AUDIO_CODECS.contains(&self.audio_codec.as_str()) {
+            return Err(format!(
+                "h264.audio_codec non valido: {} (ammessi: {})",
+                self.audio_codec,
+                H264_AUDIO_CODECS.join(", ")
+            ));
+        }
+        if parse_bitrate(&self.audio_bitrate).is_none() {
+            return Err(format!(
+                "h264.audio_bitrate non valido: {} (attesi formati come 48k, 128k, 96000)",
+                self.audio_bitrate
+            ));
+        }
+        // Più di due canali riaprirebbe il problema del layout 5.1(side) con libopus.
+        if !(1..=2).contains(&self.audio_channels) {
+            return Err("h264.audio_channels deve essere 1 o 2".into());
+        }
+        let rates = if self.audio_codec == "libopus" {
+            OPUS_SAMPLE_RATES
+        } else {
+            AAC_SAMPLE_RATES
+        };
+        if !rates.contains(&self.audio_sample_rate) {
+            return Err(format!(
+                "h264.audio_sample_rate {} non supportato da {}",
+                self.audio_sample_rate, self.audio_codec
+            ));
+        }
+        if self.threads > 256 {
+            return Err("h264.threads deve essere compreso fra 0 (automatico) e 256".into());
+        }
+        Ok(())
+    }
+
+    /// Opzioni di `x264_extra` già divise, nell'ordine scritto dall'utente.
+    pub fn extra_args(&self) -> Vec<String> {
+        self.x264_extra
+            .split_whitespace()
+            .map(str::to_string)
+            .collect()
+    }
+}
+
+/// Filtri video scritti a mano (`DENOISE`, `SCALE`): l'alfabeto dei token
+/// ffmpeg senza spazi né barre, così non possono citare file.
+fn is_safe_filter(value: &str) -> bool {
+    is_safe_ffmpeg_token(value) && !value.contains([' ', '/'])
+}
+
+/// `x264_extra` deve essere una sequenza di coppie `-opzione valore` con
+/// opzioni della lista ammessa: un token isolato diventerebbe un file di output.
+fn validate_x264_extra(value: &str) -> Result<(), String> {
+    let tokens: Vec<&str> = value.split_whitespace().collect();
+    if !tokens.len().is_multiple_of(2) {
+        return Err("h264.x264_extra deve contenere coppie \"-opzione valore\"".into());
+    }
+    for pair in tokens.chunks(2) {
+        let name = pair[0]
+            .strip_prefix('-')
+            .ok_or_else(|| format!("h264.x264_extra: atteso un'opzione, trovato {}", pair[0]))?;
+        if !H264_EXTRA_OPTIONS.contains(&name) {
+            return Err(format!(
+                "h264.x264_extra: opzione -{name} non ammessa (ammesse: {})",
+                H264_EXTRA_OPTIONS.join(", ")
+            ));
+        }
+        let argument = pair[1];
+        let numeric_negative = argument
+            .strip_prefix('-')
+            .is_some_and(|rest| rest.starts_with(|c: char| c.is_ascii_digit()));
+        if (argument.starts_with('-') && !numeric_negative)
+            || argument.len() > 256
+            || !argument
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || "=:,.-_+".contains(c))
+        {
+            return Err(format!(
+                "h264.x264_extra: valore non ammesso per -{name}: {argument}"
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// Parametri di conversione. Sono i default di sistema letti dal file di
 /// configurazione e, per ogni job, la copia editabile dal frontend.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct EncodingParams {
+    /// Sezione del job: AV1 usa i campi seguenti, H264 usa `h264`.
+    pub codec: Codec,
+    /// Parametri della sezione H264, ignorati dai job AV1.
+    pub h264: H264Params,
     pub mode: EncodingMode,
     /// Altezza massima dell'output; l'aspetto viene mantenuto e il SAR forzato
     /// a 1:1. Il valore `0` significa dimensione originale: nessun
@@ -81,6 +407,8 @@ pub struct EncodingParams {
 impl Default for EncodingParams {
     fn default() -> Self {
         Self {
+            codec: Codec::Av1,
+            h264: H264Params::default(),
             mode: EncodingMode::Crf,
             scale_height: 480,
             crf: 47,
@@ -193,7 +521,27 @@ impl EncodingParams {
                 }
             }
         }
-        Ok(())
+        self.h264.validate()
+    }
+
+    /// Nome dell'output: suffisso ed estensione dipendono dalla sezione.
+    pub fn output_name(&self, stored_name: &str) -> String {
+        match self.codec {
+            Codec::Av1 => crate::state::output_name_for(stored_name, &self.suffix),
+            Codec::H264 => crate::state::output_name_with_extension(
+                stored_name,
+                &self.h264.suffix,
+                self.h264.container.extension(),
+            ),
+        }
+    }
+
+    /// `overwrite` della sezione del job.
+    pub fn overwrite_effective(&self) -> bool {
+        match self.codec {
+            Codec::Av1 => self.overwrite,
+            Codec::H264 => self.h264.overwrite,
+        }
     }
 
     /// `tune=5` è accettato da SVT-AV1 in CRF e nell'analisi VMAF; in VBR a due
@@ -930,5 +1278,69 @@ mod tests {
     #[test]
     fn config_di_default_e_valida() {
         assert!(Config::default().validate().is_ok());
+    }
+
+    fn h264(modifica: impl FnOnce(&mut H264Params)) -> Result<(), String> {
+        let mut params = H264Params::default();
+        modifica(&mut params);
+        params.validate()
+    }
+
+    #[test]
+    fn i_default_h264_sono_quelli_dello_script_e_validi() {
+        let params = H264Params::default();
+        assert_eq!(params.suffix, "_opt");
+        assert_eq!(params.crf, 27);
+        assert_eq!(params.preset, "slow");
+        assert_eq!(params.denoise, "hqdn3d=2:2:8:8");
+        assert_eq!(params.auto_height, 480);
+        assert!(params.validate().is_ok());
+    }
+
+    #[test]
+    fn x264_extra_accetta_solo_coppie_di_opzioni_ammesse() {
+        assert!(h264(|p| p.x264_extra = "-tune film".into()).is_ok());
+        assert!(h264(|p| p.x264_extra = "-tune film -deblock -1:-1".into()).is_ok());
+        assert!(h264(|p| p.x264_extra = "-tune".into()).is_err());
+        assert!(h264(|p| p.x264_extra = "altro.mp4 -tune".into()).is_err());
+        assert!(h264(|p| p.x264_extra = "-i segreto".into()).is_err());
+        assert!(h264(|p| p.x264_extra = "-tune ../film".into()).is_err());
+        assert!(h264(|p| p.x264_extra = "-tune -y".into()).is_err());
+    }
+
+    #[test]
+    fn parametri_h264_fuori_intervallo_sono_rifiutati() {
+        assert!(h264(|p| p.crf = 52).is_err());
+        assert!(h264(|p| p.preset = "lentissimo".into()).is_err());
+        assert!(h264(|p| p.keyint_min = 300).is_err());
+        assert!(h264(|p| p.aq_mode = 4).is_err());
+        assert!(h264(|p| p.level = "9".into()).is_err());
+        assert!(h264(|p| p.audio_channels = 6).is_err());
+        assert!(h264(|p| p.audio_sample_rate = 44_100).is_err());
+        assert!(h264(|p| {
+            p.audio_codec = "aac".into();
+            p.audio_sample_rate = 44_100;
+        })
+        .is_ok());
+        assert!(h264(|p| p.denoise = "movie=/etc/passwd".into()).is_err());
+        assert!(h264(|p| p.denoise = String::new()).is_ok());
+        assert!(h264(|p| p.suffix = "../x".into()).is_err());
+    }
+
+    #[test]
+    fn il_nome_di_output_dipende_dalla_sezione() {
+        let mut params = EncodingParams::default();
+        assert_eq!(params.output_name("film.mkv"), "film_av1.mp4");
+        params.codec = Codec::H264;
+        assert_eq!(params.output_name("film.mkv"), "film_opt.mp4");
+        params.h264.container = H264Container::Mkv;
+        assert_eq!(params.output_name("film.mp4"), "film_opt.mkv");
+    }
+
+    #[test]
+    fn un_job_senza_codec_resta_av1() {
+        let params: EncodingParams = serde_json::from_str(r#"{"crf": 40}"#).unwrap();
+        assert_eq!(params.codec, Codec::Av1);
+        assert_eq!(params.h264, H264Params::default());
     }
 }

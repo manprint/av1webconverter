@@ -1345,3 +1345,148 @@ async fn un_target_inarrivabile_ripiega_sul_crf_impostato() {
         "{riga_scelta}"
     );
 }
+
+/// Sezione H264: stessa catena di `convert_h264.sh` con i suoi default.
+#[tokio::test]
+async fn conversione_h264_con_i_default_dello_script() {
+    if !common::ffmpeg_with_libx264() {
+        eprintln!("ffmpeg con libx264 e libopus non disponibile: test saltato");
+        return;
+    }
+
+    let server = common::start().await;
+    let source = server.temp.path().join("sorgente.mp4");
+    common::make_test_video_at(&source, 2, 10, "1280x720");
+
+    let job: serde_json::Value = server
+        .client
+        .post(server.url("/api/jobs"))
+        .json(&json!({
+            "name": "conversione h264",
+            "params": { "codec": "h264", "h264": { "preset": "ultrafast" } }
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(job["params"]["codec"], "h264");
+    assert_eq!(job["params"]["h264"]["crf"], 27);
+    let job_id = job["id"].as_str().unwrap().to_string();
+    let uploaded = upload_file(&server, &job_id, "sorgente.mp4", &source).await;
+    let file_id = uploaded["job"]["files"][0]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    let response = server
+        .client
+        .post(server.url(&format!("/api/jobs/{job_id}/start")))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 200);
+    let job = common::wait_for_job_status(&server, &job_id, Duration::from_secs(300)).await;
+    assert_eq!(job["status"], "completed", "job non completato: {job}");
+
+    // Suffisso `_opt` e contenitore MP4 come nello script.
+    let output_path = server.output_dir.join(&job_id).join("sorgente_opt.mp4");
+    assert!(
+        output_path.exists(),
+        "output assente: {}",
+        output_path.display()
+    );
+    assert_eq!(common::video_codec(&output_path), "h264");
+    // 720p sopra AUTO_HEIGHT=480: downscale a 480p con aspetto mantenuto.
+    let (width, height, _, _) = common::video_geometry(&output_path);
+    assert_eq!((width, height), (854, 480));
+    let audio = common::audio_streams(&output_path);
+    assert!(
+        audio.len() == 1 && audio[0].starts_with("opus,2"),
+        "audio inatteso: {audio:?}"
+    );
+
+    let log = file_log_text(&server, &job_id, &file_id).await;
+    assert!(log.contains("downscale: 1280x720 -> 480p"), "log: {log}");
+    assert!(
+        log.contains("CFG: crf=27 preset=ultrafast g=240 aq=3"),
+        "log: {log}"
+    );
+    assert!(log.contains("size: "), "log: {log}");
+    assert!(log.contains("fatto: "), "log: {log}");
+
+    let temp_entries: Vec<_> = std::fs::read_dir(server.temp.path().join("data/tmp"))
+        .unwrap()
+        .filter_map(Result::ok)
+        .map(|entry| entry.path())
+        .collect();
+    assert!(
+        temp_entries.is_empty(),
+        "file temporanei rimasti: {temp_entries:?}"
+    );
+}
+
+#[tokio::test]
+async fn conversione_h264_in_mkv_senza_downscale() {
+    if !common::ffmpeg_with_libx264() {
+        eprintln!("ffmpeg con libx264 e libopus non disponibile: test saltato");
+        return;
+    }
+
+    let server = common::start().await;
+    let source = server.temp.path().join("sorgente.mp4");
+    common::make_test_video(&source, 2);
+
+    let job: serde_json::Value = server
+        .client
+        .post(server.url("/api/jobs"))
+        .json(&json!({
+            "name": "h264 mkv",
+            "params": {
+                "codec": "h264",
+                "h264": {
+                    "preset": "ultrafast",
+                    "container": "mkv",
+                    "suffix": "_x",
+                    "denoise": "",
+                    "x264_extra": "-tune film",
+                    "audio_codec": "aac",
+                    "audio_bitrate": "96k",
+                    "audio_sample_rate": 44100
+                }
+            }
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let job_id = job["id"].as_str().unwrap().to_string();
+    upload_file(&server, &job_id, "sorgente.mp4", &source).await;
+    server
+        .client
+        .post(server.url(&format!("/api/jobs/{job_id}/start")))
+        .send()
+        .await
+        .unwrap();
+    let job = common::wait_for_job_status(&server, &job_id, Duration::from_secs(300)).await;
+    assert_eq!(job["status"], "completed", "job non completato: {job}");
+
+    let output_path = server.output_dir.join(&job_id).join("sorgente_x.mkv");
+    assert!(
+        output_path.exists(),
+        "output assente: {}",
+        output_path.display()
+    );
+    assert_eq!(common::video_codec(&output_path), "h264");
+    // 360p resta sotto AUTO_HEIGHT: nessun ridimensionamento.
+    let (width, height, _, _) = common::video_geometry(&output_path);
+    assert_eq!((width, height), (640, 360));
+    let audio = common::audio_streams(&output_path);
+    assert!(
+        audio.len() == 1 && audio[0].starts_with("aac,2"),
+        "audio inatteso: {audio:?}"
+    );
+}
