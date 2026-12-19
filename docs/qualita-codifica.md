@@ -5,6 +5,9 @@ default di codifica e le modifiche introdotte di conseguenza. Il criterio è la
 massima qualità percepita con file piccoli: un'opzione che ingrandisce il file è
 accettata solo se la qualità che aggiunge vale più dei byte che costa.
 
+L'immagine usa ora SVT-AV1 4.3.0 e FFmpeg 9.1: le misure qui sotto non sono
+state ripetute su queste versioni, quindi i numeri valgono per la 4.2.0.
+
 ## Decisioni in breve
 
 | Opzione | Esito | Motivo |

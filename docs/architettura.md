@@ -62,7 +62,7 @@ riporta le righe `IN`/`OUT`/`CFG`/`size` dello script. Diversamente dallo
 script, `scale` non vuoto viene davvero applicato: nello script disattivava la
 scala automatica senza essere aggiunto ai filtri.
 
-Il filtro usa `reset_sar=1`, disponibile nella build FFmpeg 9.0.2 inclusa
+Il filtro usa `reset_sar=1`, disponibile nella build FFmpeg 9.1 inclusa
 nell'immagine applicativa. I test end-to-end locali vengono saltati se il binario
 di sistema non espone questa opzione o l'encoder `libsvtav1`.
 

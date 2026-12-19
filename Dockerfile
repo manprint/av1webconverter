@@ -8,14 +8,14 @@
 # checksum. Va costruita (o scaricata) prima:
 #
 #   docker build -f Dockerfile.ffmpeg-svtav1 \
-#     -t local/ffmpeg-svtav1:9.0.2-svt4.2.0-vmaf3.2.1-x264 .
+#     -t local/ffmpeg-svtav1:9.1-svt4.3.0-vmaf3.2.1-x264 .
 #   docker build -t av1webconverter:local .
 #
 # Per usare la base pubblicata dal workflow su GHCR:
-#   docker build --build-arg FFMPEG_IMAGE=ghcr.io/manprint/av1webconverter-ffmpeg:9.0.2-svt4.2.0-vmaf3.2.1-x264 -t av1webconverter:local .
+#   docker build --build-arg FFMPEG_IMAGE=ghcr.io/manprint/av1webconverter-ffmpeg:9.1-svt4.3.0-vmaf3.2.1-x264 -t av1webconverter:local .
 
-ARG FFMPEG_IMAGE=local/ffmpeg-svtav1:9.0.2-svt4.2.0-vmaf3.2.1-x264
-ARG RUST_IMAGE=rust:1.99-trixie
+ARG FFMPEG_IMAGE=local/ffmpeg-svtav1:9.1-svt4.3.0-vmaf3.2.1-x264
+ARG RUST_IMAGE=rust:1.100-trixie
 
 FROM ${FFMPEG_IMAGE} AS ffmpeg
 
@@ -38,7 +38,7 @@ RUN touch src/main.rs src/lib.rs \
     && cargo build --release --locked \
     && strip target/release/av1webconverter
 
-FROM debian:trixie-slim@sha256:a29215f6a35e51e22adffa17f89e9d2ef06214e64a2bad10d765c46aea49f11f
+FROM debian:trixie-slim@sha256:353279db7fe205451ab3aaf24621c31ce51c344b72fc8a1e9e8003dc03833747
 
 # ffmpeg non richiede libopus dinamica; ca-certificates serve alle notifiche
 # Slack in HTTPS, curl al healthcheck.
