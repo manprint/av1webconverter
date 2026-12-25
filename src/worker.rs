@@ -639,11 +639,12 @@ async fn convert_h264(
         job_id,
         file_id,
         &format!(
-            "CFG: crf={} preset={} g={} aq={} dn='{}' audio={}@{}",
+            "CFG: crf={} preset={} g={} aq={}:{} dn='{}' audio={}@{}",
             h264.crf,
             h264.preset,
             h264.gop,
             h264.aq_mode,
+            h264.aq_strength,
             h264.denoise,
             h264.audio_codec,
             h264.audio_bitrate

@@ -1493,3 +1493,51 @@ async fn conversione_h264_in_mkv_senza_downscale() {
         "audio inatteso: {audio:?}"
     );
 }
+
+/// libx264 rifiuta larghezza o altezza dispari in 4:2:0.
+#[tokio::test]
+async fn un_sorgente_h264_a_dimensioni_dispari_viene_convertito() {
+    if !common::ffmpeg_with_libx264() {
+        eprintln!("ffmpeg con libx264 e libopus non disponibile: test saltato");
+        return;
+    }
+
+    let server = common::start().await;
+    let source = server.temp.path().join("dispari.mp4");
+    common::make_test_video_at(&source, 2, 10, "427x239");
+    assert_eq!(common::video_geometry(&source).0, 427);
+
+    let job: serde_json::Value = server
+        .client
+        .post(server.url("/api/jobs"))
+        .json(&json!({
+            "name": "dimensioni dispari",
+            "params": {
+                "codec": "h264",
+                "h264": {
+                    "preset": "ultrafast",
+                    "x264_extra": "-x264-params rc-lookahead=20"
+                }
+            }
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let job_id = job["id"].as_str().unwrap().to_string();
+    upload_file(&server, &job_id, "dispari.mp4", &source).await;
+    server
+        .client
+        .post(server.url(&format!("/api/jobs/{job_id}/start")))
+        .send()
+        .await
+        .unwrap();
+    let job = common::wait_for_job_status(&server, &job_id, Duration::from_secs(300)).await;
+    assert_eq!(job["status"], "completed", "job non completato: {job}");
+
+    let output_path = server.output_dir.join(&job_id).join("dispari_opt.mp4");
+    let (width, height, _, _) = common::video_geometry(&output_path);
+    assert_eq!((width, height), (426, 238));
+}

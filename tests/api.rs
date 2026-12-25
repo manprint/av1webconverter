@@ -1061,8 +1061,9 @@ async fn i_default_espongono_la_sezione_h264() {
     let h264 = &defaults["params"]["h264"];
     assert_eq!(h264["suffix"], "_opt");
     assert_eq!(h264["crf"], 27);
-    assert_eq!(h264["preset"], "slow");
-    assert_eq!(h264["denoise"], "hqdn3d=2:2:8:8");
+    assert_eq!(h264["preset"], "slower");
+    assert_eq!(h264["denoise"], "");
+    assert_eq!(h264["aq_strength"], 0.7);
     assert_eq!(h264["auto_height"], 480);
 }
 

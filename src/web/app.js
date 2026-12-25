@@ -173,6 +173,15 @@ const H264_FIELDS = [
     ],
   },
   {
+    key: "aq_strength",
+    label: "Forza AQ",
+    type: "number",
+    min: 0,
+    max: 3,
+    step: 0.05,
+    hint: "Default <code>0.7</code>; quello di x264 è 1.",
+  },
+  {
     key: "profile",
     label: "Profilo",
     type: "select",
@@ -182,7 +191,7 @@ const H264_FIELDS = [
     key: "level",
     label: "Livello",
     type: "select",
-    options: ["1", "1b", "1.1", "1.2", "1.3", "2", "2.1", "2.2", "3", "3.1", "3.2", "4", "4.1", "4.2", "5", "5.1", "5.2", "6", "6.1", "6.2"].map(
+    options: ["auto", "1", "1b", "1.1", "1.2", "1.3", "2", "2.1", "2.2", "3", "3.1", "3.2", "4", "4.1", "4.2", "5", "5.1", "5.2", "6", "6.1", "6.2"].map(
       (value) => [value, value],
     ),
     hint: "auto = in base a risoluzione e frame rate. 3.1 = fino a 720p30; 4 = 1080p.",
@@ -210,8 +219,8 @@ const H264_FIELDS = [
     label: "Denoise",
     type: "text",
     allowEmpty: true,
-    placeholder: "vuoto = disattivo",
-    hint: "Default <code>hqdn3d=2:2:8:8</code> (leggero).",
+    placeholder: "vuoto = disattivo (default)",
+    hint: "Solo per sorgenti con molta grana, es. <code>hqdn3d=1:1:4:4</code>: sugli altri costa qualità.",
   },
   {
     key: "x264_extra",

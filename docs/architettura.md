@@ -55,7 +55,12 @@ I job con `params.codec = "h264"` seguono `convert_h264.sh` invece della
 catena AV1 (`src/ffmpeg/h264.rs`, `convert_h264` in `src/worker.rs`): dopo lo
 stesso `ffprobe`, un solo passaggio `libx264` con prima traccia video, prima
 traccia audio (`-ac`/`-ar` riducono a mono/stereo) o `-an`, metadati e
-capitoli, `-vf` con scala automatica sopra `auto_height` e denoise. L'output va
+capitoli, `-vf` con scala automatica sopra `auto_height`, denoise se richiesto e
+gli stessi tag BT.709 della catena AV1. Senza scala, un sorgente con larghezza o
+altezza dispari viene ritagliato di un pixel, perché libx264 in 4:2:0 lo
+rifiuterebbe. Con `level = "auto"` si passa il livello più basso che contiene
+l'output: x264 da solo lo sceglie dai fotogrammi di riferimento del preset e a
+1080p dichiara 5.0, che molti TV rifiutano. L'output va
 in un temporaneo `.h264-<file_id>.<mp4|mkv>` e viene rinominato in
 `out/<job_id>/<stem><suffix>.<container>`; niente remux, niente VMAF. Il log
 riporta le righe `IN`/`OUT`/`CFG`/`size` dello script.

@@ -161,14 +161,15 @@ AV1 (`mode`, `crf`, `suffix`, `overwrite`, `measure_vmaf`, …) e usa solo
 | `container` | `mp4` | `mp4`, `mkv` | estensione e muxer |
 | `overwrite` | `false` | | output esistente saltato |
 | `crf` | `27` | `0..=51` | `-crf` |
-| `preset` | `slow` | `ultrafast`..`placebo` | `-preset` |
+| `preset` | `slower` | `ultrafast`..`placebo` | `-preset` |
 | `gop` | `240` | `1..=3000` | `-g` |
 | `keyint_min` | `24` | `1..=gop` | `-keyint_min` |
 | `aq_mode` | `3` | `0..=3` | `-x264-params aq-mode=N` |
+| `aq_strength` | `0.7` | `0..=3` | `-x264-params aq-strength=N` |
 | `profile` | `high` | `baseline`, `main`, `high`, `high10`, `high422`, `high444` | `-profile:v` |
-| `level` | `3.1` | livelli H.264 (`1`..`6.2`) | `-level` |
+| `level` | `auto` | `auto` o livelli H.264 (`1`..`6.2`) | `-level`; `auto` = il più basso che contiene risoluzione e frame rate dell'output |
 | `pix_fmt` | `yuv420p` | | `-pix_fmt` |
-| `denoise` | `hqdn3d=2:2:8:8` | filtro, vuoto = off | `-vf` |
+| `denoise` | `""` | filtro, vuoto = off | `-vf` |
 | `x264_extra` | `""` | coppie `-opzione valore` da lista chiusa | accodate |
 | `auto_height` | `480` | `0` (off) o `16..=4320` | `scale=-2:H:flags=lanczos` se il sorgente è più alto |
 | `scale` | `""` | filtro, vince su `auto_height` | `-vf` |
@@ -178,11 +179,15 @@ AV1 (`mode`, `crf`, `suffix`, `overwrite`, `measure_vmaf`, …) e usa solo
 | `audio_sample_rate` | `48000` | libopus: 48000 e sottomultipli | `-ar` |
 | `faststart` | `true` | solo mp4 | `-movflags +faststart` |
 | `threads` | `0` | `0` (auto) `..=256` | `-threads` |
-| `keep_metadata` | `true` | | `-map_metadata 0 -map_chapters 0` |
+| `keep_metadata` | `true` | | `-map_metadata` e `-map_chapters`: `0` copia, `-1` esclude |
 
 `x264_extra` accetta solo opzioni di una lista chiusa (`tune`, `x264-params`,
 `bf`, `refs`, `deblock`, `maxrate`, `bufsize`, …) con valori senza `/`: un token
 isolato diventerebbe un file di output. Valori non validi fanno rispondere `400`.
+Le chiavi di un `-x264-params` scritto qui si uniscono a quelle dei campi AQ e, a
+parità di chiave, vincono.
+
+Le misure dietro i default sono in [qualita-codifica.md](qualita-codifica.md#sezione-h264).
 
 ### `GET /api/jobs/{job_id}`
 

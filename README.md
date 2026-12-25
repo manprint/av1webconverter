@@ -42,7 +42,7 @@ parte SSH: ffmpeg viene eseguito nello stesso container del servizio.
 - Modalità **Analisi VMAF + Qualità Costante**, selezionabile via API o frontend.
 - Sezione **H264** nel frontend (schede AV1 / H264 nella barra in alto): job che
   riproducono `convert_h264.sh` (libx264 + Opus, suffisso `_opt`, downscale
-  automatico a 480p, denoise `hqdn3d`) con tutti i parametri dello script
+  automatico a 480p) con tutti i parametri dello script
   modificabili per job. Dettagli in [docs/api.md](docs/api.md).
 - Frontend protetto da basic auth con credenziali da configurazione.
 
@@ -54,11 +54,11 @@ parte SSH: ffmpeg viene eseguito nello stesso container del servizio.
 
 ## Avvio con Docker
 
-Il push del tag Git `v1.0.0` esegue i workflow GitHub e pubblica l'immagine
+Il push di un tag Git `vX.Y.Z` esegue i workflow GitHub e pubblica l'immagine
 completa, frontend e FFmpeg inclusi, nel GitHub Container Registry:
 
 ```bash
-docker pull ghcr.io/manprint/av1webconverter:v1.0.0
+docker pull ghcr.io/manprint/av1webconverter:v1.4.0
 ```
 
 Avvio con Compose (metodo consigliato):
@@ -80,7 +80,7 @@ docker run -d --name av1webconverter \
   -e AV1WC_AUTH_USERNAME=admin \
   -e AV1WC_AUTH_PASSWORD='una password robusta' \
   -e AV1WC_SLACK_WEBHOOK_URL='https://hooks.slack.com/services/...' \
-  ghcr.io/manprint/av1webconverter:v1.0.0
+  ghcr.io/manprint/av1webconverter:v1.4.0
 ```
 
 Il frontend è su <http://localhost:8080>. Dentro il volume `/data`:
@@ -99,7 +99,7 @@ cp config.example.toml config.toml   # poi modificare
 docker run -d -p 8080:8080 \
   -v "$PWD/av1-data:/data" \
   -v "$PWD/config.toml:/etc/av1webconverter/config.toml:ro" \
-  ghcr.io/manprint/av1webconverter:v1.0.0
+  ghcr.io/manprint/av1webconverter:v1.4.0
 ```
 
 Per costruire localmente invece di usare GHCR, creare prima la base FFmpeg e

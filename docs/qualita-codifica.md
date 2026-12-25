@@ -1,12 +1,13 @@
 # Qualità di codifica
 
-Questo documento raccoglie le misure su SVT-AV1 4.2.0 che hanno guidato i
-default di codifica e le modifiche introdotte di conseguenza. Il criterio è la
+Questo documento raccoglie le misure che hanno guidato i default di codifica, AV1
+e [H264](#sezione-h264), e le modifiche introdotte di conseguenza. Il criterio è la
 massima qualità percepita con file piccoli: un'opzione che ingrandisce il file è
 accettata solo se la qualità che aggiunge vale più dei byte che costa.
 
-L'immagine usa ora SVT-AV1 4.3.0 e FFmpeg 9.1: le misure qui sotto non sono
-state ripetute su queste versioni, quindi i numeri valgono per la 4.2.0.
+Le misure AV1 dettagliate sono su SVT-AV1 4.2.0. L'immagine usa ora SVT-AV1 4.3.0
+e FFmpeg 9.1: la [verifica su queste versioni](#verifica-su-svt-av1-430) conferma
+i default.
 
 ## Decisioni in breve
 
@@ -308,3 +309,129 @@ di 35).
 
 SSIMULACRA2 è calcolato frame per frame con la crate Rust `ssimulacra2` 0.5 sui
 due `.y4m` a 10 bit, riferimento per primo.
+
+## Verifica su SVT-AV1 4.3.0
+
+Stesse librerie dell'immagine (FFmpeg 9.1, SVT-AV1 4.3.0, libvmaf 3.2.1) e tre
+clip diverse: 30 s ciascuna, montate da tre punti di sorgenti reali già compressi
+in H.264 a 480p.
+
+| Clip | Contenuto | Bitrate video del sorgente |
+| ---- | --------- | -------------------------: |
+| `savg` | film, 854×356 a 24 fps | 495 kbit/s |
+| `schef` | programma TV in studio, 854×480 a 25 fps | 861 kbit/s |
+| `syj` | serie TV scura, 854×480 a 23,976 fps | 270 kbit/s |
+
+Le opzioni sono state provate a preset 3 e CRF 38, 47 e 56. BD-rate rispetto a
+`tune=5`, media delle tre clip (negativo = file più piccolo a pari qualità):
+
+| Config | VMAF-NEG | VMAF v1 | XPSNR | SSIMULACRA2 |
+| ------ | -------: | ------: | ----: | ----------: |
+| `tune=0` | +6,3% | +9,2% | −0,6% | −0,6% |
+| `tune=1` | +3,3% | +4,7% | −3,3% | −2,0% |
+| variance boost (forza 1, ottile 6) | +4,2% | +5,1% | −2,7% | −1,2% |
+| `tf-strength=1` | +0,1% | +0,5% | +0,4% | −1,3% |
+| `ac-bias=1` | 0,0% | 0,0% | +0,4% | +0,2% |
+| `qp-scale-compress-strength=1` | −0,6% | −1,0% | +0,5% | +1,2% |
+| `hbd-mds=1` | −0,2% | −0,3% | −1,3% | −0,5% |
+| preset 1 invece di 3 | −5,9% | −7,0% | −2,7% | −4,2% |
+
+Nessuna opzione migliora tutte le metriche in modo utile: restano `tune=5` e
+preset 1. A CRF 47 `enable-dlf=2`, `lookahead=120`, `scm=0`, `sharpness=1` ed
+`enable-qm=1:qm-min=8` spostano la dimensione al più dell'1% e la qualità di niente;
+`max-tx-size=32` ed `enable-tf=0` ingrandiscono il file senza guadagno, `tune=2`
+lo riduce del 7–14% ma perde da 1,5 a 2 punti di VMAF-NEG. `tune=3` non apre l'encoder sul video.
+
+## Sezione H264
+
+Stesse clip, metriche ed eseguibili della verifica precedente, con libx264 a CRF
+22, 27 e 32. SSIMULACRA2 è calcolato su un frame ogni 10.
+
+### Decisioni
+
+| Parametro | Prima | Ora | Motivo |
+| --------- | ----- | --- | ------ |
+| `denoise` | `hqdn3d=2:2:8:8` | vuoto | costava dal 34 all'87% di file a pari qualità |
+| `preset` | `slow` | `slower` | −6,5% di file, tempo di codifica per 1,3–1,5 |
+| `aq_strength` | 1,0 (default x264) | 0,7 | −5,5% di file, nessuna metrica peggiora in media |
+| `level` | `3.1` | `auto` | a 1080p il 3.1 riduceva i riferimenti a 2 e dichiarava un flusso fuori specifica |
+
+### Effetto complessivo
+
+A pari qualità i nuovi default producono file più piccoli del 41% (VMAF-NEG), 37%
+(VMAF v1), 46% (XPSNR) e 47% (SSIMULACRA2). XPSNR e SSIMULACRA2 di `syj` coprono
+solo parte dell'intervallo, o mancano, perché con il denoise la qualità non
+raggiunge mai quella dei nuovi default.
+
+A parità di CRF (27) la dimensione resta simile e sale la qualità:
+
+| Clip | Dimensione video | VMAF-NEG | SSIMULACRA2 |
+| ---- | ---------------: | -------: | ----------: |
+| `savg` | 196 → 203 kbit/s (+4%) | 84,4 → 91,2 | 66,1 → 78,4 |
+| `schef` | 748 → 819 kbit/s (+10%) | 89,6 → 94,6 | 57,2 → 70,7 |
+| `syj` | 254 → 244 kbit/s (−4%) | 85,6 → 92,6 | 60,8 → 78,2 |
+
+Gli stessi tre sorgenti convertiti per intero dall'applicazione, vecchi e nuovi
+default (dimensione del file con l'audio, VMAF su un frame ogni 5):
+
+| Sorgente | Dimensione | VMAF-NEG medio | VMAF-NEG 5° percentile | VMAF v1 |
+| -------- | ---------: | -------------: | ---------------------: | ------: |
+| `savg`, 142 min | 455,2 → 457,5 MB (+0,5%) | 85,1 → 91,8 | 77,0 → 86,6 | 86,6 → 91,2 |
+| `schef`, 67 min | 330,5 → 355,9 MB (+7,7%) | 88,7 → 93,5 | 83,6 → 89,5 | 92,1 → 94,8 |
+| `syj`, 61 min | 116,7 → 116,0 MB (−0,6%) | 86,7 → 92,1 | 80,0 → 88,6 | 86,4 → 90,0 |
+
+In totale il 3% di file in più. Su 16 core `syj` passa da 3 min 22 s a 5 min e
+`schef` da 6 min 58 s a 9 min 7 s.
+
+### Denoise
+
+Il filtro toglie dettaglio prima della codifica e, con la parte temporale 8:8,
+lascia una scia sui volti in movimento. I bit risparmiati a pari CRF sono pochi,
+perché un sorgente già compresso ha poco rumore da togliere. BD-rate rispetto a
+nessun denoise, a `slow` e `aq-strength` 1:
+
+| Filtro | VMAF-NEG | VMAF v1 | XPSNR | SSIMULACRA2 |
+| ------ | -------: | ------: | ----: | ----------: |
+| `hqdn3d=2:2:8:8` | +47% | +34% | +76% | +87% |
+| `hqdn3d=1.5:1.5:6:6` | +25% | +20% | +70% | +43% |
+| `hqdn3d=1:1:4:4` | +11% | +10% | +33% | +19% |
+| `hqdn3d=1:1:2:2` | +3% | +4% | +13% | +7% |
+
+Con molta grana il quadro cambia. Su `savg` con rumore aggiunto (`noise=c0s=7:c0f=t`)
+e i nuovi default, `hqdn3d=1:1:4:4` è alla pari su VMAF (−3%) e resta sotto su
+XPSNR (+25%) e SSIMULACRA2 (+4%). A CRF 27 risparmia solo il 5%, a CRF 22 il 26%
+(da 2372 a 1754 kbit/s). È quindi un'opzione per job, utile con sorgenti
+granulosi e CRF bassi.
+
+### Altre opzioni di x264
+
+BD-rate medio delle quattro metriche, senza denoise. Prima parte rispetto a `slow`,
+seconda rispetto a `veryslow` con `aq-strength=0.7`.
+
+| Opzione | BD-rate | Esito |
+| ------- | ------: | ----- |
+| `slower` | −6,5% | adottato |
+| `veryslow` | −9,4% | per job: con `aq-strength=0.7` guadagna circa 2 punti su `slower` e costa il 60% di tempo in più |
+| `aq-strength=0.7` | −5,6% | adottato |
+| `aq-mode=2` | −5,5% | escluso: con forza 0,7 guadagna altri 2 punti, ma perde la protezione delle scene scure, che queste metriche pesano poco |
+| `aq-mode=0` | −6,1% | escluso: migliora VMAF del 18% e peggiora XPSNR e SSIMULACRA2 del 6% |
+| `no-psy` | −6,7% | escluso, vedi sotto |
+| `tune=film`, `deblock` ±1, `bframes=8`, `rc-lookahead=120`, `open-gop` | da −0,9 a +1,1% | nessun effetto utile |
+| `qcomp` 0,7 e 0,8 | +2,4% e +6,5% | esclusi |
+| 10 bit (`high10`) | −15,3% | escluso come default: quasi nessun decoder hardware lo legge; il guadagno viene dal minor banding visto da VMAF v1 |
+| `aq-strength=0.5` | −2,0% | escluso: guadagna solo su VMAF |
+| `qcomp=0.5`, `no-dct-decimate`, `ipratio`/`pbratio` più bassi | da −0,1 a −1,0% | troppo poco |
+| `psy-rd=0.6` | −3,9% | escluso, vedi sotto |
+| `me=tesa:subme=11` | +2,2% | escluso: tre volte il tempo |
+| `cqm=jvt` | +3,4% | escluso |
+
+Ridurre le ottimizzazioni psicovisive migliora ogni metrica oggettiva per
+costruzione: `psy-rd` spende bit per conservare l'energia della texture, che un
+confronto con l'originale conta come errore. Il guadagno misurato non dimostra
+quindi un'immagine migliore e il default di x264 resta. Chi vuole provarlo può
+scrivere `-x264-params psy-rd=0.6,0` in `x264_extra`.
+
+### Limiti
+
+I sorgenti sono tre, già compressi e a 480p: le misure non coprono un master
+pulito né un downscale da 1080p. CAMBI (banding) non è stato misurato per H264.

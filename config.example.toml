@@ -121,14 +121,15 @@ suffix = "_opt"               # testo aggiunto al nome prima dell'estensione
 container = "mp4"             # mp4 | mkv
 overwrite = false             # true = sovrascrive l'output esistente
 crf = 27                      # 0-51 (18 alta, 23 media, 28 bassa)
-preset = "slow"               # ultrafast..placebo
+preset = "slower"             # ultrafast..placebo; veryslow: -2% di spazio, +60% di tempo
 gop = 240                     # -g: distanza massima keyframe
 keyint_min = 24               # -keyint_min
 aq_mode = 3                   # aq-mode di x264 (3 = auto-variance + bias dark)
+aq_strength = 0.7             # aq-strength di x264 (1.0 = default di x264)
 profile = "high"              # baseline | main | high | high10 | high422 | high444
-level = "3.1"                 # 3.1 = fino a 720p30; 4.0 = 1080p
+level = "auto"                # auto = da risoluzione e frame rate; 3.1 = fino a 720p30; 4 = 1080p
 pix_fmt = "yuv420p"
-denoise = "hqdn3d=2:2:8:8"    # "" per disattivare
+denoise = ""                  # "" = off; solo per molta grana, es. "hqdn3d=1:1:4:4"
 x264_extra = ""               # coppie "-opzione valore", es. "-tune film"
 auto_height = 480             # sopra questa altezza scende a essa (AR mantenuto); 0 = off
 scale = ""                    # filtro di scala manuale; se non vuoto vince su auto_height

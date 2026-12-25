@@ -74,9 +74,31 @@ pub const H264_PRESETS: &[&str] = &[
 
 pub const H264_PROFILES: &[&str] = &["baseline", "main", "high", "high10", "high422", "high444"];
 
+/// Livello scelto da `ffmpeg::h264` in base a risoluzione e frame rate.
+pub const H264_LEVEL_AUTO: &str = "auto";
+
 pub const H264_LEVELS: &[&str] = &[
-    "1", "1b", "1.1", "1.2", "1.3", "2", "2.1", "2.2", "3", "3.1", "3.2", "4", "4.1", "4.2", "5",
-    "5.1", "5.2", "6", "6.1", "6.2",
+    H264_LEVEL_AUTO,
+    "1",
+    "1b",
+    "1.1",
+    "1.2",
+    "1.3",
+    "2",
+    "2.1",
+    "2.2",
+    "3",
+    "3.1",
+    "3.2",
+    "4",
+    "4.1",
+    "4.2",
+    "5",
+    "5.1",
+    "5.2",
+    "6",
+    "6.1",
+    "6.2",
 ];
 
 pub const H264_AUDIO_CODECS: &[&str] = &["libopus", "aac"];
@@ -129,7 +151,8 @@ pub const H264_EXTRA_OPTIONS: &[&str] = &[
 ];
 
 /// Parametri della sezione H264: gli stessi della sezione CONFIG di
-/// `convert_h264.sh`, con gli stessi default.
+/// `convert_h264.sh`, con gli stessi default. Preset, AQ e denoise vengono dalle
+/// misure in `docs/qualita-codifica.md`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct H264Params {
@@ -149,13 +172,20 @@ pub struct H264Params {
     pub keyint_min: u32,
     /// `AQ_MODE`: `-x264-params aq-mode=N` (0-3).
     pub aq_mode: u8,
+    /// `AQ_STRENGTH`: `aq-strength` di x264 (0.0-3.0; 1.0 è il default di x264).
+    pub aq_strength: f64,
     /// `PROFILE`: `-profile:v`.
     pub profile: String,
-    /// `LEVEL`: `-level`.
+    /// `LEVEL`: `-level`, oppure `auto` per il più basso che contiene risoluzione
+    /// e frame rate dell'output. Un livello troppo basso riduce i fotogrammi di
+    /// riferimento (a 1080p con 3.1 restano 2) e dichiara un flusso fuori
+    /// specifica.
     pub level: String,
     /// `PIX_FMT`: `-pix_fmt`.
     pub pix_fmt: String,
-    /// `DENOISE`: filtro di denoise, vuoto per disattivarlo.
+    /// `DENOISE`: filtro di denoise, vuoto (default) per disattivarlo: su
+    /// sorgenti già compressi toglie più qualità dei byte che risparmia
+    /// (`docs/qualita-codifica.md`).
     pub denoise: String,
     /// `X264_EXTRA`: opzioni ffmpeg aggiuntive, es. `-tune film`.
     pub x264_extra: String,
@@ -186,14 +216,15 @@ impl Default for H264Params {
             container: H264Container::Mp4,
             overwrite: false,
             crf: 27,
-            preset: "slow".to_string(),
+            preset: "slower".to_string(),
             gop: 240,
             keyint_min: 24,
             aq_mode: 3,
+            aq_strength: 0.7,
             profile: "high".to_string(),
-            level: "3.1".to_string(),
+            level: H264_LEVEL_AUTO.to_string(),
             pix_fmt: "yuv420p".to_string(),
-            denoise: "hqdn3d=2:2:8:8".to_string(),
+            denoise: String::new(),
             x264_extra: String::new(),
             auto_height: 480,
             scale: String::new(),
@@ -234,6 +265,9 @@ impl H264Params {
         }
         if self.aq_mode > 3 {
             return Err("h264.aq_mode deve essere compreso fra 0 e 3".into());
+        }
+        if !(0.0..=3.0).contains(&self.aq_strength) {
+            return Err("h264.aq_strength deve essere compreso fra 0 e 3".into());
         }
         if !H264_PROFILES.contains(&self.profile.as_str()) {
             return Err(format!(
@@ -1291,8 +1325,9 @@ mod tests {
         let params = H264Params::default();
         assert_eq!(params.suffix, "_opt");
         assert_eq!(params.crf, 27);
-        assert_eq!(params.preset, "slow");
-        assert_eq!(params.denoise, "hqdn3d=2:2:8:8");
+        assert_eq!(params.preset, "slower");
+        assert_eq!(params.aq_strength, 0.7);
+        assert_eq!(params.denoise, "");
         assert_eq!(params.auto_height, 480);
         assert!(params.validate().is_ok());
     }
@@ -1314,6 +1349,8 @@ mod tests {
         assert!(h264(|p| p.preset = "lentissimo".into()).is_err());
         assert!(h264(|p| p.keyint_min = 300).is_err());
         assert!(h264(|p| p.aq_mode = 4).is_err());
+        assert!(h264(|p| p.aq_strength = 3.1).is_err());
+        assert!(h264(|p| p.aq_strength = f64::NAN).is_err());
         assert!(h264(|p| p.level = "9".into()).is_err());
         assert!(h264(|p| p.audio_channels = 6).is_err());
         assert!(h264(|p| p.audio_sample_rate = 44_100).is_err());
