@@ -5,10 +5,12 @@ const store = {
   jobs: new Map(),
   defaults: null,
   expanded: new Set(),
-  editing: new Set(),
+  editors: new Map(), // job_id -> nodo dell'editor aperto, con i valori non salvati
+  uploads: new Map(), // job_id -> testo di avanzamento del caricamento
   selection: new Map(), // job_id -> Set(file_id)
   logTarget: null, // { jobId, fileId }
   drag: null, // { jobId, fileId } della riga trascinata
+  renderPending: false, // rendering rimandato alla fine del trascinamento
   section: localStorage.getItem("section") === "h264" ? "h264" : "av1",
 };
 
@@ -126,11 +128,15 @@ const HEIGHT_OPTIONS = ["144", "240", "320", "360", "480", "540", "576", "720", 
 
 // Campi della sezione H264: gli stessi della sezione CONFIG di convert_h264.sh.
 // Nel DOM il nome è `h264_<chiave>` per non collidere con i campi AV1.
+/** Suffisso dell'output, come `is_safe_output_suffix`; il trattino con escape serve al flag `v` dei browser. */
+const SUFFIX_PATTERN = "[A-Za-z0-9._\\-]*";
+
 const H264_FIELDS = [
   {
     key: "suffix",
-    label: "Suffix",
+    label: "Suffisso",
     type: "text",
+    pattern: SUFFIX_PATTERN,
     allowEmpty: true,
     hint: "Aggiunto al nome del file prima dell'estensione.",
   },
@@ -179,7 +185,7 @@ const H264_FIELDS = [
     options: ["1", "1b", "1.1", "1.2", "1.3", "2", "2.1", "2.2", "3", "3.1", "3.2", "4", "4.1", "4.2", "5", "5.1", "5.2", "6", "6.1", "6.2"].map(
       (value) => [value, value],
     ),
-    hint: "3.1 = fino a 720p30; 4 = 1080p.",
+    hint: "auto = in base a risoluzione e frame rate. 3.1 = fino a 720p30; 4 = 1080p.",
   },
   { key: "pix_fmt", label: "Formato pixel", type: "text" },
   {
@@ -423,6 +429,7 @@ function fieldNode(field, name) {
       field.max !== undefined ? `max="${field.max}"` : "",
       field.step !== undefined ? `step="${field.step}"` : "",
       field.placeholder ? `placeholder="${field.placeholder}"` : "",
+      field.pattern ? `pattern="${field.pattern}"` : "",
     ]
       .filter(Boolean)
       .join(" ");
@@ -478,6 +485,18 @@ function applyModeVisibility(root) {
     const modes = node.dataset.mode.split(/\s+/).filter(Boolean);
     node.classList.toggle("hidden", !modes.includes(mode));
   });
+  disableHiddenFields(root);
+}
+
+/**
+ * Un campo nascosto non valido bloccherebbe l'invio del form senza alcun
+ * messaggio: il browser non può mostrarlo. Disabilitato, non viene controllato;
+ * il suo valore resta leggibile.
+ */
+function disableHiddenFields(root) {
+  root.querySelectorAll("input, select").forEach((input) => {
+    input.disabled = input.closest("[data-codec].hidden, [data-mode].hidden") !== null;
+  });
 }
 
 /** Editor dei parametri di un job H264: simultanee più i campi dello script. */
@@ -525,8 +544,8 @@ function buildParamsEditor(job) {
   const suffix = document.createElement("div");
   suffix.className = "field";
   suffix.innerHTML = `
-    <label>Suffix</label>
-    <input type="text" name="suffix" maxlength="128" pattern="[A-Za-z0-9._-]*" />
+    <label>Suffisso</label>
+    <input type="text" name="suffix" maxlength="128" pattern="${SUFFIX_PATTERN}" />
     <small>Aggiunto al nome del file prima di <code>.mp4</code>.</small>`;
   grid.appendChild(suffix);
 
@@ -550,7 +569,13 @@ function selectionFor(jobId) {
 }
 
 function render() {
+  // Ricostruire le righe interromperebbe un trascinamento in corso.
+  if (store.drag) {
+    store.renderPending = true;
+    return;
+  }
   const container = element("jobs");
+  const restoreFocus = captureEditorFocus();
   const all = [...store.jobs.values()];
   for (const section of Object.keys(SECTION_LABEL)) {
     const count = all.filter((job) => codecOf(job) === section).length;
@@ -568,6 +593,20 @@ function render() {
   for (const job of jobs) {
     container.appendChild(renderJob(job));
   }
+  restoreFocus();
+}
+
+/** L'editor aperto viene riagganciato al nuovo DOM e perderebbe fuoco e cursore. */
+function captureEditorFocus() {
+  const active = document.activeElement;
+  if (!active?.closest?.('[data-field="params-editor"]')) return () => {};
+  const { selectionStart, selectionEnd } = active;
+  return () => {
+    if (!active.isConnected) return;
+    active.focus({ preventScroll: true });
+    // I campi numerici e le tendine non hanno una selezione di testo.
+    if (typeof selectionStart === "number") active.setSelectionRange(selectionStart, selectionEnd);
+  };
 }
 
 function renderJob(job) {
@@ -614,12 +653,26 @@ function renderJob(job) {
   body.classList.toggle("hidden", !store.expanded.has(job.id));
 
   const editor = node.querySelector('[data-field="params-editor"]');
-  if (store.editing.has(job.id)) {
-    editor.replaceChildren(buildParamsEditor(job));
+  const openEditor = store.editors.get(job.id);
+  if (openEditor) {
+    // Lo stesso nodo passa da un rendering all'altro: gli aggiornamenti degli
+    // altri file e job non cancellano i valori che si stanno scrivendo.
+    editor.replaceChildren(openEditor);
     editor.classList.remove("hidden");
   }
+  node.querySelector('[data-field="upload-status"]').textContent = store.uploads.get(job.id) ?? "";
 
-  node.querySelector('[data-action="download-selection"]').disabled = selectionFor(job.id).size === 0;
+  const selection = selectionFor(job.id);
+  const selectable = job.files.filter(isDownloadable);
+  // Un file rimosso o tornato in coda non è più selezionabile.
+  for (const fileId of [...selection]) {
+    if (!selectable.some((file) => file.id === fileId)) selection.delete(fileId);
+  }
+  const selectAll = node.querySelector('[data-action="select-all"]');
+  selectAll.disabled = selectable.length === 0;
+  selectAll.checked = selectable.length > 0 && selection.size === selectable.length;
+  selectAll.indeterminate = selection.size > 0 && selection.size < selectable.length;
+  node.querySelector('[data-action="download-selection"]').disabled = selection.size === 0;
   node.querySelector('[data-field="files"]').replaceChildren(
     ...job.files.map((file, index) => renderFileRow(job, file, index)),
   );
@@ -819,53 +872,97 @@ function appendLogLine(event) {
 
 // -- azioni ----------------------------------------------------------------
 
-async function uploadFiles(jobId, files, statusNode) {
+function setUploadStatus(jobId, text) {
+  if (text) store.uploads.set(jobId, text);
+  else store.uploads.delete(jobId);
+  const node = document.querySelector(`.job[data-job-id="${jobId}"] [data-field="upload-status"]`);
+  if (node) node.textContent = text;
+}
+
+/** `fetch` non espone l'avanzamento dell'invio: serve XMLHttpRequest. */
+function sendFile(jobId, file, name, onProgress) {
+  return new Promise((resolve, reject) => {
+    const form = new FormData();
+    form.append("files", file, name);
+    const request = new XMLHttpRequest();
+    request.open("POST", `/api/jobs/${jobId}/files`);
+    request.responseType = "json";
+    request.upload.addEventListener("progress", (event) => {
+      if (event.lengthComputable) onProgress((event.loaded / event.total) * 100);
+    });
+    request.addEventListener("load", () => {
+      if (request.status >= 200 && request.status < 300) resolve(request.response);
+      else reject(new Error(request.response?.error ?? `errore HTTP ${request.status}`));
+    });
+    request.addEventListener("error", () => reject(new Error("connessione interrotta")));
+    request.send(form);
+  });
+}
+
+/**
+ * Un file per richiesta: il limite di dimensione del server vale per richiesta,
+ * quindi una cartella intera in una sola lo supererebbe. L'ordine alfabetico è
+ * lo stesso che il server applica ai file di una singola richiesta.
+ */
+async function uploadFiles(jobId, files) {
   if (!files.length) return;
-  const form = new FormData();
-  for (const file of files) {
-    // Con l'upload di cartelle il percorso relativo è l'identità del file.
-    form.append("files", file, file.webkitRelativePath || file.name);
+  if (store.uploads.has(jobId)) {
+    toast("Un caricamento per questo job è già in corso.", "error");
+    return;
   }
-  statusNode.textContent = `caricamento di ${files.length} file…`;
+  const queue = files
+    .map((file) => ({ file, name: file.webkitRelativePath || file.name }))
+    .map((item) => ({ ...item, key: item.name.toLowerCase() }))
+    .sort((left, right) => (left.key < right.key ? -1 : left.key > right.key ? 1 : 0));
+  const maxBytes = (store.defaults?.max_upload_mb ?? Infinity) * 1024 * 1024;
+  let uploaded = 0;
+
   try {
-    const result = await api(`/api/jobs/${jobId}/files`, { method: "POST", body: form });
-    upsertJob(result.job);
-    statusNode.textContent = "";
-    const rejected = result.rejected ?? [];
-    if (result.uploaded) toast(`${result.uploaded} file caricati.`, "success");
-    for (const item of rejected) {
-      toast(`${item.name}: ${item.reason}`, "error");
+    for (const [index, { file, name }] of queue.entries()) {
+      if (file.size > maxBytes) {
+        toast(`${name}: supera il limite di ${store.defaults.max_upload_mb} MB`, "error");
+        continue;
+      }
+      const label = `caricamento ${index + 1}/${queue.length}: ${name}`;
+      setUploadStatus(jobId, label);
+      try {
+        const result = await sendFile(jobId, file, name, (percent) =>
+          setUploadStatus(jobId, `${label} — ${percent.toFixed(0)}%`),
+        );
+        uploaded += result.uploaded;
+        upsertJob(result.job);
+        for (const item of result.rejected ?? []) toast(`${item.name}: ${item.reason}`, "error");
+      } catch (error) {
+        toast(`Upload di ${name} non riuscito: ${error.message}`, "error");
+        // Job eliminato nel frattempo: inutile provare con gli altri.
+        if (!store.jobs.has(jobId)) break;
+      }
     }
-  } catch (error) {
-    statusNode.textContent = "";
-    toast(`Upload non riuscito: ${error.message}`, "error");
+  } finally {
+    setUploadStatus(jobId, "");
   }
+  if (uploaded) toast(`${uploaded} file caricati.`, "success");
+}
+
+/** Il browser scrive su disco man mano, senza tenere il file in memoria né lasciare la pagina. */
+function startDownload(url) {
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = "";
+  link.click();
 }
 
 function downloadSelection(jobId) {
   const ids = [...selectionFor(jobId)];
-  if (!ids.length) return;
-  // La selezione va nel corpo JSON, quindi il download passa da fetch e da un
-  // URL oggetto invece che da una semplice navigazione.
-  fetch(`/api/jobs/${jobId}/download`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ file_ids: ids }),
-  })
-    .then(async (response) => {
-      if (!response.ok) {
-        const body = await response.json().catch(() => ({}));
-        throw new Error(body.error ?? `errore HTTP ${response.status}`);
-      }
-      const blob = await response.blob();
-      const url = URL.createObjectURL(blob);
-      const link = document.createElement("a");
-      link.href = url;
-      link.download = `${jobId}.zip`;
-      link.click();
-      URL.revokeObjectURL(url);
-    })
-    .catch((error) => toast(`Download non riuscito: ${error.message}`, "error"));
+  if (ids.length) startDownload(`/api/jobs/${jobId}/download?files=${ids.join(",")}`);
+}
+
+/** Dimentica tutto lo stato locale di un job eliminato. */
+function forgetJob(jobId) {
+  store.jobs.delete(jobId);
+  store.selection.delete(jobId);
+  store.editors.delete(jobId);
+  store.expanded.delete(jobId);
 }
 
 function upsertJob(view) {
@@ -885,16 +982,16 @@ async function handleJobAction(action, jobId, node, event) {
       break;
 
     case "edit":
-      if (store.editing.has(jobId)) store.editing.delete(jobId);
+      if (store.editors.has(jobId)) store.editors.delete(jobId);
       else {
-        store.editing.add(jobId);
+        store.editors.set(jobId, buildParamsEditor(job));
         store.expanded.add(jobId);
       }
       render();
       break;
 
     case "cancel-params":
-      store.editing.delete(jobId);
+      store.editors.delete(jobId);
       render();
       break;
 
@@ -911,7 +1008,7 @@ async function handleJobAction(action, jobId, node, event) {
           method: "PATCH",
           body: JSON.stringify({ params, concurrency }),
         });
-        store.editing.delete(jobId);
+        store.editors.delete(jobId);
         upsertJob(updated);
         toast("Parametri aggiornati.", "success");
       } catch (error) {
@@ -942,8 +1039,7 @@ async function handleJobAction(action, jobId, node, event) {
       if (!confirm(`Eliminare il job "${job.name}" e tutti i suoi file dal server?`)) return;
       try {
         await api(`/api/jobs/${jobId}`, { method: "DELETE" });
-        store.jobs.delete(jobId);
-        store.selection.delete(jobId);
+        forgetJob(jobId);
         render();
         toast("Job eliminato.", "success");
       } catch (error) {
@@ -952,7 +1048,7 @@ async function handleJobAction(action, jobId, node, event) {
       break;
 
     case "download-all":
-      window.location.href = `/api/jobs/${jobId}/download`;
+      startDownload(`/api/jobs/${jobId}/download`);
       break;
 
     case "download-selection":
@@ -1012,7 +1108,7 @@ async function handleFileAction(action, jobId, fileId, event) {
       break;
 
     case "download-file":
-      window.location.href = `/api/jobs/${jobId}/files/${fileId}/download`;
+      startDownload(`/api/jobs/${jobId}/files/${fileId}/download`);
       break;
     case "start-file":
       try {
@@ -1065,6 +1161,21 @@ async function handleFileAction(action, jobId, fileId, event) {
 
 // -- eventi SSE ------------------------------------------------------------
 
+/** Riallinea l'elenco dei job: gli eventi persi mentre si era scollegati non tornano. */
+async function reloadJobs() {
+  try {
+    const jobs = await api("/api/jobs");
+    const present = new Set(jobs.map((job) => job.id));
+    for (const jobId of [...store.jobs.keys()]) {
+      if (!present.has(jobId)) forgetJob(jobId);
+    }
+    jobs.forEach((job) => store.jobs.set(job.id, job));
+  } catch (error) {
+    toast(`Impossibile leggere i job: ${error.message}`, "error");
+  }
+  render();
+}
+
 function connectEvents() {
   const indicator = element("connection");
   const source = new EventSource("/api/events");
@@ -1072,6 +1183,7 @@ function connectEvents() {
   source.addEventListener("open", () => {
     indicator.textContent = "in ascolto";
     indicator.className = "badge badge-completed";
+    reloadJobs();
   });
 
   source.addEventListener("error", () => {
@@ -1092,8 +1204,7 @@ function connectEvents() {
         render();
         break;
       case "job_deleted":
-        store.jobs.delete(event.job_id);
-        store.selection.delete(event.job_id);
+        forgetJob(event.job_id);
         render();
         break;
       case "file_progress":
@@ -1166,9 +1277,11 @@ function applySection(section) {
     tab.classList.toggle("active", active);
     tab.setAttribute("aria-pressed", String(active));
   });
-  element("new-job-form")
+  const form = element("new-job-form");
+  form
     .querySelectorAll("[data-codec]")
     .forEach((node) => node.classList.toggle("hidden", node.dataset.codec !== section));
+  disableHiddenFields(form);
   element("new-job-title").textContent = `Nuovo job di conversione ${SECTION_LABEL[section]}`;
   render();
 }
@@ -1227,7 +1340,11 @@ function bindDelegatedEvents() {
   jobs.addEventListener("dragend", (event) => {
     store.drag = null;
     clearDropMarks();
-    event.target.classList.remove("dragging");
+    event.target.classList?.remove("dragging");
+    if (store.renderPending) {
+      store.renderPending = false;
+      render();
+    }
   });
   jobs.addEventListener("change", (event) => {
     const input = event.target.closest("[data-action]");
@@ -1238,8 +1355,7 @@ function bindDelegatedEvents() {
     const action = input.dataset.action;
 
     if (action === "upload-files" || action === "upload-folder") {
-      const statusNode = jobNode.querySelector('[data-field="upload-status"]');
-      uploadFiles(jobId, [...input.files], statusNode);
+      uploadFiles(jobId, [...input.files]);
       input.value = "";
       return;
     }
@@ -1272,13 +1388,11 @@ async function main() {
   bindSections();
   applySection(store.section);
 
-  try {
-    const jobs = await api("/api/jobs");
-    jobs.forEach((job) => store.jobs.set(job.id, job));
-  } catch (error) {
-    toast(`Impossibile leggere i job: ${error.message}`, "error");
-  }
-  render();
+  // Chiudere la pagina interromperebbe il trasferimento in corso.
+  window.addEventListener("beforeunload", (event) => {
+    if (store.uploads.size) event.preventDefault();
+  });
+  await reloadJobs();
   connectEvents();
 }
 

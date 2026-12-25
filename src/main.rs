@@ -1,8 +1,11 @@
 //! Punto di ingresso: carica la configurazione, prepara le cartelle di lavoro,
 //! verifica ffmpeg e serve frontend e API.
 
+use std::future::IntoFuture;
 use std::net::SocketAddr;
 use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Duration;
 
 use anyhow::{Context, Result};
 use clap::Parser;
@@ -25,8 +28,23 @@ struct Cli {
     print_config: bool,
 }
 
-#[tokio::main]
-async fn main() -> Result<()> {
+/// Attesa massima dopo SIGTERM/SIGINT perché le richieste aperte finiscano.
+const SHUTDOWN_GRACE: Duration = Duration::from_secs(3);
+
+fn main() -> Result<()> {
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .context("avvio del runtime")?;
+    let result = runtime.block_on(run());
+    // Con un tetto: la chiusura normale del runtime attende anche i task
+    // bloccanti, per esempio uno ZIP da molti GB. I processi ffmpeg vengono
+    // terminati quando i loro task sono rimossi (`kill_on_drop`).
+    runtime.shutdown_timeout(Duration::from_secs(2));
+    result
+}
+
+async fn run() -> Result<()> {
     let cli = Cli::parse();
 
     let mut config = Config::load(Some(&cli.config))?;
@@ -71,10 +89,24 @@ async fn main() -> Result<()> {
         .with_context(|| format!("bind su {address}"))?;
     tracing::info!(%address, "server in ascolto");
 
-    axum::serve(listener, app)
-        .with_graceful_shutdown(shutdown_signal())
-        .await
-        .context("errore del server HTTP")?;
+    let stopping = Arc::new(tokio::sync::Notify::new());
+    let on_signal = stopping.clone();
+    let server = axum::serve(listener, app)
+        .with_graceful_shutdown(async move {
+            shutdown_signal().await;
+            on_signal.notify_one();
+        })
+        .into_future();
+    // Lo stream SSE di una scheda aperta non finisce mai da solo: senza un tetto
+    // l'arresto durerebbe fino al SIGKILL di Docker.
+    let grace_expired = async {
+        stopping.notified().await;
+        tokio::time::sleep(SHUTDOWN_GRACE).await;
+    };
+    tokio::select! {
+        result = server => result.context("errore del server HTTP")?,
+        _ = grace_expired => tracing::info!("connessioni ancora aperte chiuse d'ufficio"),
+    }
 
     tracing::info!("arresto completato");
     Ok(())

@@ -28,10 +28,10 @@ use crate::ffmpeg::vmaf::{
     righe_riepilogo, scegli_crf, segmenti_da_analizzare, SondaRequest, VmafRequest,
 };
 use crate::models::{
-    FileStatus, Job, JobStatus, RisultatoCrf, SegmentoAnalisiPersistito, VmafAnalysis,
+    FileStatus, JobCounts, JobStatus, RisultatoCrf, SegmentoAnalisiPersistito, VmafAnalysis,
     VmafMeasurement,
 };
-use crate::state::{remove_file_if_present, JobHandle, SharedState};
+use crate::state::{move_file_on_disk, remove_file_if_present, JobHandle, SharedState};
 
 /// Avvia il worker del job in background.
 ///
@@ -86,11 +86,12 @@ async fn start_selected(state: SharedState, job_id: Uuid, only: Option<Uuid>) ->
     {
         return Err(ApiError::Conflict("il job è già in esecuzione".into()));
     }
+    let running = RunningGuard(handle.clone());
     handle.reset_stop();
 
     // Lo stato `running` viene scritto prima di restituire la risposta: il
     // frontend abilita il pulsante Ferma sulla JobView ricevuta da `start`.
-    let snapshot = {
+    {
         let mut job = handle.job.write().await;
         job.status = JobStatus::Running;
         job.error = None;
@@ -98,25 +99,30 @@ async fn start_selected(state: SharedState, job_id: Uuid, only: Option<Uuid>) ->
         if job.started_at.is_none() {
             job.started_at = Some(OffsetDateTime::now_utc());
         }
-        job.clone()
-    };
-    state.persist_and_publish(&snapshot).await;
-    state.events.publish(Event::JobStatusChanged {
-        job_id,
-        status: JobStatus::Running,
-    });
-
+    }
+    // Nessun await fra lo stato `running` e l'avvio del task: se il client chiude
+    // la connessione questa richiesta viene abbandonata al primo await, e il job
+    // resterebbe "in esecuzione" senza un worker.
     tokio::spawn(async move {
-        let handle_for_flag = handle.clone();
-        if let Err(error) = run_job(state, handle, only).await {
-            tracing::error!(%job_id, error = %format!("{error:#}"), "worker del job terminato con errore");
-        }
-        handle_for_flag
-            .worker_running
-            .store(false, Ordering::SeqCst);
+        state.persist_and_publish(&handle).await;
+        state.events.publish(Event::JobStatusChanged {
+            job_id,
+            status: JobStatus::Running,
+        });
+        run_job(state, handle, only, running).await;
     });
 
     Ok(())
+}
+
+/// Libera il job quando il worker finisce, anche con un panic: senza, il job
+/// resterebbe "già in esecuzione" fino al riavvio del servizio.
+struct RunningGuard(Arc<JobHandle>);
+
+impl Drop for RunningGuard {
+    fn drop(&mut self) {
+        self.0.worker_running.store(false, Ordering::SeqCst);
+    }
 }
 
 /// Richiede l'interruzione del solo file indicato, lasciando attivo il job.
@@ -136,6 +142,7 @@ pub async fn stop_file(state: &SharedState, job_id: Uuid, file_id: Uuid) -> ApiR
     }
     Ok(())
 }
+
 /// Richiede l'interruzione del job e attende che il worker si fermi.
 pub async fn stop_job(state: &SharedState, job_id: Uuid) -> ApiResult<()> {
     let handle = state.handle(job_id).await?;
@@ -155,7 +162,12 @@ pub async fn stop_job(state: &SharedState, job_id: Uuid) -> ApiResult<()> {
     Ok(())
 }
 
-async fn run_job(state: SharedState, handle: Arc<JobHandle>, only: Option<Uuid>) -> Result<()> {
+async fn run_job(
+    state: SharedState,
+    handle: Arc<JobHandle>,
+    only: Option<Uuid>,
+    running: RunningGuard,
+) {
     let job_id = handle.id;
 
     let (files, concurrency) = {
@@ -179,8 +191,9 @@ async fn run_job(state: SharedState, handle: Arc<JobHandle>, only: Option<Uuid>)
             let state = state.clone();
             let handle = handle.clone();
             async move {
+                // I file non ancora iniziati restano in attesa: il job fermato
+                // può ripartire da qui senza ricaricarli.
                 if handle.is_stop_requested() {
-                    mark_cancelled(&state, &handle, file_id).await;
                     return;
                 }
                 if let Err(error) = convert_file(&state, &handle, file_id).await {
@@ -192,13 +205,17 @@ async fn run_job(state: SharedState, handle: Arc<JobHandle>, only: Option<Uuid>)
         })
         .await;
 
-    finalize_job(&state, &handle).await;
-    Ok(())
+    finalize_job(&state, &handle, running).await;
 }
 
 /// Converte un singolo file: probe, codifica, remux, pubblicazione dell'output.
 async fn convert_file(state: &SharedState, handle: &Arc<JobHandle>, file_id: Uuid) -> Result<()> {
     let job_id = handle.id;
+
+    // Il file ha un canale di stop proprio: fermarlo non interrompe gli altri
+    // file del job. Va registrato prima dello stato `running`, che nel frontend
+    // abilita il pulsante Ferma.
+    let (_cancel_guard, mut cancel) = handle.register_file_cancel(file_id);
 
     let (params, stored_name, original_name, input_path) = {
         let mut job = handle.job.write().await;
@@ -217,14 +234,13 @@ async fn convert_file(state: &SharedState, handle: &Arc<JobHandle>, file_id: Uui
             file.input_path.clone(),
         )
     };
-    persist(state, handle).await;
     state.events.publish(Event::FileStatusChanged {
         job_id,
         file_id,
         status: FileStatus::Running,
         error: None,
     });
-    publish_snapshot(state, handle).await;
+    state.persist_and_publish(handle).await;
 
     log_line(
         state,
@@ -234,9 +250,6 @@ async fn convert_file(state: &SharedState, handle: &Arc<JobHandle>, file_id: Uui
     )
     .await;
 
-    // Da qui in poi il file ha un canale di stop proprio: fermarlo non
-    // interrompe gli altri file del job.
-    let (_cancel_guard, mut cancel) = handle.register_file_cancel(file_id);
     if *cancel.borrow() {
         mark_cancelled(state, handle, file_id).await;
         return Ok(());
@@ -500,7 +513,7 @@ async fn convert_file(state: &SharedState, handle: &Arc<JobHandle>, file_id: Uui
     }
 
     // Rinomina finale: l'output definitivo compare solo quando è completo.
-    tokio::fs::rename(&temp_mp4, &output_path)
+    move_file_on_disk(&temp_mp4, &output_path)
         .await
         .context("spostamento del file convertito nella cartella di output")?;
     let final_size = tokio::fs::metadata(&output_path)
@@ -677,7 +690,7 @@ async fn convert_h264(
     if encoded_size == 0 {
         anyhow::bail!("la codifica ha prodotto un file vuoto");
     }
-    tokio::fs::rename(&temp_output, output_path)
+    move_file_on_disk(&temp_output, output_path)
         .await
         .context("spostamento del file convertito nella cartella di output")?;
     let final_size = tokio::fs::metadata(output_path)
@@ -1356,14 +1369,13 @@ async fn finish_file(
             }
         }
     }
-    persist(state, handle).await;
     state.events.publish(Event::FileStatusChanged {
         job_id: handle.id,
         file_id,
         status,
         error,
     });
-    publish_snapshot(state, handle).await;
+    state.persist_and_publish(handle).await;
 }
 
 async fn mark_cancelled(state: &SharedState, handle: &Arc<JobHandle>, file_id: Uuid) {
@@ -1449,7 +1461,7 @@ async fn preserve_partial(
         let partial = output_path
             .parent()
             .map(|dir| dir.join(format!("{stem}_parziale.{extension}")))?;
-        match tokio::fs::rename(candidate, &partial).await {
+        match move_file_on_disk(candidate, &partial).await {
             Ok(()) => {
                 let size = tokio::fs::metadata(&partial)
                     .await
@@ -1497,21 +1509,30 @@ async fn fail_file(state: &SharedState, handle: &Arc<JobHandle>, file_id: Uuid, 
         .await;
 }
 
+/// Stato del job al termine del worker. Con file ancora in attesa (avvio di un
+/// singolo file) il job non è finito, nemmeno se quel file è fallito.
+fn final_status(counts: &JobCounts, stop_requested: bool) -> JobStatus {
+    if stop_requested && counts.pending + counts.cancelled > 0 {
+        JobStatus::Stopped
+    } else if counts.pending > 0 {
+        JobStatus::Pending
+    } else if counts.failed > 0 {
+        JobStatus::Failed
+    } else {
+        JobStatus::Completed
+    }
+}
+
 /// Calcola lo stato finale del job e invia la notifica Slack di chiusura.
-async fn finalize_job(state: &SharedState, handle: &Arc<JobHandle>) {
+async fn finalize_job(state: &SharedState, handle: &Arc<JobHandle>, running: RunningGuard) {
     let job = {
         let mut job = handle.job.write().await;
-        let counts = job.counts();
-        job.status = if counts.failed > 0 {
-            JobStatus::Failed
-        } else if handle.is_stop_requested() {
-            JobStatus::Stopped
-        } else if counts.pending > 0 {
-            JobStatus::Pending
-        } else {
-            JobStatus::Completed
-        };
+        job.status = final_status(&job.counts(), handle.is_stop_requested());
         job.finished_at = job.status.is_terminal().then(OffsetDateTime::now_utc);
+        // Liberato insieme allo stato finale: chi riavvia il job appena lo vede
+        // fermo non deve ricevere "già in esecuzione" mentre qui si salva o si
+        // attende la risposta di Slack.
+        drop(running);
         job.clone()
     };
 
@@ -1522,7 +1543,7 @@ async fn finalize_job(state: &SharedState, handle: &Arc<JobHandle>) {
         falliti = job.counts().failed,
         "job terminato"
     );
-    state.persist_and_publish(&job).await;
+    state.persist_and_publish(handle).await;
     state.events.publish(Event::JobStatusChanged {
         job_id: job.id,
         status: job.status,
@@ -1538,20 +1559,6 @@ async fn log_line(state: &SharedState, job_id: Uuid, file_id: Uuid, line: &str) 
         job_id,
         file_id,
         line: entry,
-    });
-}
-
-async fn persist(state: &SharedState, handle: &Arc<JobHandle>) {
-    let job: Job = handle.job.read().await.clone();
-    if let Err(error) = state.store.save(&job).await {
-        tracing::error!(job_id = %job.id, error = %format!("{error:#}"), "persistenza job fallita");
-    }
-}
-
-async fn publish_snapshot(state: &SharedState, handle: &Arc<JobHandle>) {
-    let job: Job = handle.job.read().await.clone();
-    state.events.publish(Event::JobUpdated {
-        job: Box::new((&job).into()),
     });
 }
 
@@ -1820,6 +1827,30 @@ mod tests {
         assert_ne!(
             state.view(job_id).await.unwrap().job.status,
             JobStatus::Pending
+        );
+    }
+
+    #[test]
+    fn lo_stato_finale_tiene_conto_dei_file_in_attesa() {
+        let counts = |pending, completed, failed, cancelled| JobCounts {
+            pending,
+            completed,
+            failed,
+            cancelled,
+            ..Default::default()
+        };
+        assert_eq!(
+            final_status(&counts(0, 2, 0, 0), false),
+            JobStatus::Completed
+        );
+        assert_eq!(final_status(&counts(0, 1, 1, 0), false), JobStatus::Failed);
+        // Un file avviato da solo e fallito non chiude il job.
+        assert_eq!(final_status(&counts(1, 0, 1, 0), false), JobStatus::Pending);
+        assert_eq!(final_status(&counts(1, 0, 0, 1), true), JobStatus::Stopped);
+        // Uno stop arrivato a lavoro finito non cambia l'esito.
+        assert_eq!(
+            final_status(&counts(0, 2, 0, 0), true),
+            JobStatus::Completed
         );
     }
 }

@@ -58,9 +58,7 @@ traccia audio (`-ac`/`-ar` riducono a mono/stereo) o `-an`, metadati e
 capitoli, `-vf` con scala automatica sopra `auto_height` e denoise. L'output va
 in un temporaneo `.h264-<file_id>.<mp4|mkv>` e viene rinominato in
 `out/<job_id>/<stem><suffix>.<container>`; niente remux, niente VMAF. Il log
-riporta le righe `IN`/`OUT`/`CFG`/`size` dello script. Diversamente dallo
-script, `scale` non vuoto viene davvero applicato: nello script disattivava la
-scala automatica senza essere aggiunto ai filtri.
+riporta le righe `IN`/`OUT`/`CFG`/`size` dello script.
 
 Il filtro usa `reset_sar=1`, disponibile nella build FFmpeg 9.1 inclusa
 nell'immagine applicativa. I test end-to-end locali vengono saltati se il binario
@@ -79,7 +77,9 @@ funzione awk `show_progress` degli script:
 - l'ETA usa la velocità dichiarata da ffmpeg.
 
 Il progresso del job è la media delle percentuali dei file **pesata sulla
-dimensione dei sorgenti**: un file da 4 GB non vale quanto uno da 40 MB.
+dimensione dei sorgenti**: un file da 4 GB non vale quanto uno da 40 MB. Per un
+file in corso conta la frazione su tutti i passaggi, così la barra del job non
+arretra quando la percentuale riparte da zero.
 
 ## Concorrenza e ordine
 
@@ -97,8 +97,12 @@ Un flag atomico per job (`worker_running`) impedisce due worker sullo stesso job
 
 Ogni job ha un canale `watch<bool>`. `stop` lo porta a `true`; il loop di lettura
 di ffmpeg lo osserva in `select!`, termina il processo figlio e restituisce
-`Cancelled`. I file in corso passano a `cancelled`; i temporanei vengono rimossi
-da una guardia `Drop`, quindi anche in caso di errore o panico.
+`Cancelled`. I file in corso passano a `cancelled`, quelli in coda restano
+`pending`; i temporanei vengono rimossi da una guardia `Drop`, quindi anche in
+caso di errore o panico.
+
+Con SIGTERM il servizio attende 3 s le richieste aperte e poi chiude comunque: lo
+stream SSE di una scheda del browser non finisce mai da solo.
 
 `DELETE` di un job richiede lo stop, attende che il worker si fermi (con un tetto
 massimo, per non bloccare la richiesta HTTP) e poi rimuove sorgenti, output, log e
@@ -107,12 +111,15 @@ stato.
 ## Persistenza e ripristino
 
 Lo stato di ogni job è un JSON in `data_dir/jobs/<id>.json`, scritto su file
-temporaneo e poi rinominato: un'interruzione non lascia mai un JSON troncato.
+temporaneo e poi rinominato: un'interruzione non lascia mai un JSON troncato. I
+salvataggi di uno stesso job sono serializzati e leggono lo stato al momento di
+scrivere, quindi con più conversioni simultanee su disco resta sempre l'ultimo.
 
 All'avvio i job vengono ricaricati. Un job che risulta `running` non ha più il
 processo ffmpeg corrispondente: i file `running` tornano `pending` con progresso
 azzerato e il job torna `pending`, così l'utente può riavviarlo. Un JSON corrotto
-viene segnalato e saltato, senza impedire l'avvio.
+viene segnalato e saltato, senza impedire l'avvio. I temporanei lasciati in
+`data_dir/tmp` da un arresto brusco vengono rimossi.
 
 ## Eventi verso il frontend
 

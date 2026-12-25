@@ -34,7 +34,7 @@ docker compose up -d
 
 Full detail in `docs/architettura.md`; API contract in `docs/api.md`; the measurements behind the encoding defaults in `docs/qualita-codifica.md`. The parts that need reading several files to grasp:
 
-**State ownership.** `AppState` (`src/state.rs`) holds `HashMap<Uuid, Arc<JobHandle>>`. A `JobHandle` is the serializable `RwLock<Job>` plus a `watch<bool>` cancel channel and a `worker_running` atomic. API-level mutations go through `AppState::mutate`, which persists the job JSON and publishes a `job_updated` snapshot. The worker instead writes progress straight through the `RwLock` and emits the lighter `file_progress` event, so a 5-second progress tick doesn't broadcast a full snapshot.
+**State ownership.** `AppState` (`src/state.rs`) holds `HashMap<Uuid, Arc<JobHandle>>`. A `JobHandle` is the serializable `RwLock<Job>` plus a `watch<bool>` cancel channel and a `worker_running` atomic. API-level mutations go through `AppState::mutate`, which persists the job JSON and publishes a `job_updated` snapshot. `persist_and_publish` takes the `JobHandle`, not a snapshot: it reads the state inside `persist_lock`, otherwise with concurrent conversions an older snapshot could reach the disk last. The worker instead writes progress straight through the `RwLock` and emits the lighter `file_progress` event, so a 5-second progress tick doesn't broadcast a full snapshot.
 
 **Persistence is one JSON per job** (`src/store.rs`, `data_dir/jobs/<id>.json`), written to a temp file and renamed. No database. On boot, jobs found in `running` state have no surviving ffmpeg process, so their `running` files are reset to `pending` and the job returns to `pending` for the user to restart.
 

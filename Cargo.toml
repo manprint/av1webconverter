@@ -27,7 +27,6 @@ base64 = "0.23"
 subtle = "2"
 anyhow = "1"
 thiserror = "2"
-mime_guess = "2"
 zip = { version = "9", default-features = false, features = ["deflate"] }
 sanitize-filename = "0.6"
 clap = { version = "4", features = ["derive", "env"] }

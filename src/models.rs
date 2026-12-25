@@ -67,6 +67,16 @@ pub struct Progress {
     pub total_passes: u8,
 }
 
+impl Progress {
+    /// Frazione completata contando tutti i passaggi: `percent` riparte da zero
+    /// a ogni passaggio e da solo farebbe arretrare la barra del job.
+    fn overall_fraction(&self) -> f64 {
+        let passes = f64::from(self.total_passes.max(1));
+        let done = f64::from(self.pass.max(1) - 1);
+        ((done + self.percent / 100.0) / passes).clamp(0.0, 1.0)
+    }
+}
+
 /// Esito della misura di qualità VMAF di un file convertito.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct VmafMeasurement {
@@ -240,7 +250,7 @@ impl Job {
                 let fraction = match file.status {
                     FileStatus::Completed | FileStatus::Skipped => 1.0,
                     FileStatus::Failed | FileStatus::Cancelled => 1.0,
-                    FileStatus::Running => (file.progress.percent / 100.0).clamp(0.0, 1.0),
+                    FileStatus::Running => file.progress.overall_fraction(),
                     FileStatus::Pending => 0.0,
                 };
                 weight * fraction
@@ -352,6 +362,17 @@ mod tests {
             (100, FileStatus::Running, 50.0),
         ]);
         assert!((job.overall_progress() - 75.0).abs() < 0.001);
+    }
+
+    #[test]
+    fn il_progresso_non_arretra_fra_un_passaggio_e_l_altro() {
+        let mut job = job_with_files(&[(100, FileStatus::Running, 99.0)]);
+        job.files[0].progress.pass = 1;
+        job.files[0].progress.total_passes = 2;
+        assert!((job.overall_progress() - 49.5).abs() < 0.001);
+        job.files[0].progress.pass = 2;
+        job.files[0].progress.percent = 1.0;
+        assert!((job.overall_progress() - 50.5).abs() < 0.001);
     }
 
     #[test]

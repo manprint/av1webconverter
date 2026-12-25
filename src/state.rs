@@ -23,6 +23,9 @@ use crate::store::JobStore;
 const STOP_WAIT: std::time::Duration =
     std::time::Duration::from_secs(GRACEFUL_STOP_TIMEOUT.as_secs() + 10);
 
+/// Prefissi dei file creati in `temp_dir`: conversioni, caricamenti e ZIP.
+const TEMP_PREFIXES: &[&str] = &[".av1-", ".h264-", ".upload-", ".download-"];
+
 /// Stato runtime di un job: la parte serializzabile più il canale di stop.
 #[derive(Debug)]
 pub struct JobHandle {
@@ -35,6 +38,12 @@ pub struct JobHandle {
     file_cancels: Mutex<HashMap<Uuid, watch::Sender<bool>>>,
     /// Evita di avviare due worker sullo stesso job.
     pub worker_running: AtomicBool,
+    /// Serializza le scritture del JSON del job. `true` quando il job è stato
+    /// eliminato: un salvataggio in ritardo non deve farlo riapparire su disco.
+    persist_lock: tokio::sync::Mutex<bool>,
+    /// Serializza la registrazione dei caricamenti: il nome su disco va scelto e
+    /// occupato senza che un'altra richiesta scelga lo stesso.
+    upload_lock: tokio::sync::Mutex<()>,
 }
 
 impl JobHandle {
@@ -46,6 +55,8 @@ impl JobHandle {
             cancel_tx,
             file_cancels: Mutex::new(HashMap::new()),
             worker_running: AtomicBool::new(false),
+            persist_lock: tokio::sync::Mutex::new(false),
+            upload_lock: tokio::sync::Mutex::new(()),
         })
     }
 
@@ -153,6 +164,7 @@ impl AppState {
             jobs: RwLock::new(HashMap::new()),
         });
         state.restore_jobs().await?;
+        state.remove_stale_temp_files().await;
         Ok(state)
     }
 
@@ -185,6 +197,22 @@ impl AppState {
         }
         tracing::info!(count = handles.len(), "job ricaricati da disco");
         Ok(())
+    }
+
+    /// All'avvio nessuna conversione, upload o ZIP è in corso: ciò che resta
+    /// nella cartella temporanea viene da un arresto brusco e occuperebbe spazio
+    /// per sempre. Si toccano solo i nomi generati dall'applicazione.
+    async fn remove_stale_temp_files(&self) {
+        let Ok(mut entries) = tokio::fs::read_dir(self.temp_dir()).await else {
+            return;
+        };
+        while let Ok(Some(entry)) = entries.next_entry().await {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if TEMP_PREFIXES.iter().any(|prefix| name.starts_with(prefix)) {
+                tracing::info!(file = %name, "rimosso file temporaneo di un'esecuzione precedente");
+                remove_file_if_present(&entry.path()).await;
+            }
+        }
     }
 
     // -- percorsi -----------------------------------------------------------
@@ -237,21 +265,27 @@ impl AppState {
         F: FnOnce(&mut Job) -> ApiResult<T>,
     {
         let handle = self.handle(job_id).await?;
-        let (result, snapshot) = {
-            let mut job = handle.job.write().await;
-            let result = mutation(&mut job)?;
-            (result, job.clone())
-        };
-        self.persist_and_publish(&snapshot).await;
+        let result = mutation(&mut *handle.job.write().await)?;
+        self.persist_and_publish(&handle).await;
         Ok(result)
     }
 
-    pub async fn persist_and_publish(&self, job: &Job) {
-        if let Err(error) = self.store.save(job).await {
+    /// Salva il job e ne pubblica lo snapshot.
+    ///
+    /// Lo stato si legge dentro il lock di scrittura: con più richieste o più
+    /// conversioni simultanee uno snapshot preso prima potrebbe arrivare su disco
+    /// (o al frontend) dopo uno più recente e sostituirlo.
+    pub async fn persist_and_publish(&self, handle: &JobHandle) {
+        let deleted = handle.persist_lock.lock().await;
+        if *deleted {
+            return;
+        }
+        let job = handle.job.read().await.clone();
+        if let Err(error) = self.store.save(&job).await {
             tracing::error!(job_id = %job.id, error = %format!("{error:#}"), "persistenza job fallita");
         }
         self.events.publish(Event::JobUpdated {
-            job: Box::new(JobView::from(job)),
+            job: Box::new(JobView::from(&job)),
         });
     }
 
@@ -270,11 +304,9 @@ impl AppState {
             .context("creazione cartella di output del job")?;
 
         let view = JobView::from(&job);
-        self.jobs
-            .write()
-            .await
-            .insert(job.id, JobHandle::new(job.clone()));
-        self.persist_and_publish(&job).await;
+        let handle = JobHandle::new(job.clone());
+        self.jobs.write().await.insert(job.id, handle.clone());
+        self.persist_and_publish(&handle).await;
         tracing::info!(job_id = %job.id, name = %job.name, "job creato");
         Ok(view)
     }
@@ -292,6 +324,9 @@ impl AppState {
         self.wait_worker_stopped(&handle).await;
 
         self.jobs.write().await.remove(&job_id);
+        *handle.persist_lock.lock().await = true;
+        // Un caricamento in corso finisce prima di svuotare le cartelle.
+        let _uploads = handle.upload_lock.lock().await;
         remove_dir_if_present(&self.job_input_dir(job_id)).await;
         remove_dir_if_present(&self.job_output_dir(job_id)).await;
         self.logs.purge_job(job_id, &file_ids).await;
@@ -324,49 +359,54 @@ impl AppState {
         temp_path: &Path,
         size_bytes: u64,
     ) -> ApiResult<JobFile> {
-        let input_dir = self.job_input_dir(job_id);
-        tokio::fs::create_dir_all(&input_dir)
-            .await
-            .context("creazione cartella di input del job")?;
+        let handle = self.handle(job_id).await?;
+        let _upload = handle.upload_lock.lock().await;
+        // Il job può essere stato eliminato mentre si attendeva il lock.
+        self.handle(job_id).await?;
 
         let existing: Vec<String> = {
-            let handle = self.handle(job_id).await?;
             let job = handle.job.read().await;
+            reject_upload_while_running(&job)?;
             job.files
                 .iter()
                 .map(|file| file.stored_name.clone())
                 .collect()
         };
+        let input_dir = self.job_input_dir(job_id);
+        tokio::fs::create_dir_all(&input_dir)
+            .await
+            .context("creazione cartella di input del job")?;
         let stored_name = unique_stored_name(original_name, &existing);
         let input_path = input_dir.join(&stored_name);
 
-        tokio::fs::rename(temp_path, &input_path)
+        move_file_on_disk(temp_path, &input_path)
             .await
             .context("spostamento del file caricato nella cartella di input")?;
 
         let file = JobFile::new(
             original_name.to_string(),
             stored_name,
-            input_path,
+            input_path.clone(),
             size_bytes,
         );
         let registered = file.clone();
-        self.mutate(job_id, move |job| {
-            if job.status == JobStatus::Running {
-                return Err(ApiError::Conflict(
-                    "non si possono aggiungere file a un job in esecuzione".into(),
-                ));
-            }
-            // Un job già terminato che riceve nuovi file torna disponibile.
-            if job.status.is_terminal() {
-                job.status = JobStatus::Pending;
-                job.finished_at = None;
-                job.error = None;
-            }
-            job.files.push(file);
-            Ok(())
-        })
-        .await?;
+        let added = self
+            .mutate(job_id, move |job| {
+                reject_upload_while_running(job)?;
+                // Un job già terminato che riceve nuovi file torna disponibile.
+                if job.status.is_terminal() {
+                    job.status = JobStatus::Pending;
+                    job.finished_at = None;
+                    job.error = None;
+                }
+                job.files.push(file);
+                Ok(())
+            })
+            .await;
+        if let Err(error) = added {
+            remove_file_if_present(&input_path).await;
+            return Err(error);
+        }
         Ok(registered)
     }
 
@@ -446,7 +486,20 @@ impl AppState {
     }
 }
 
+/// L'elenco dei file di un job in esecuzione è già in mano al worker.
+pub fn reject_upload_while_running(job: &Job) -> ApiResult<()> {
+    if job.status == JobStatus::Running {
+        return Err(ApiError::Conflict(
+            "non si possono aggiungere file a un job in esecuzione".into(),
+        ));
+    }
+    Ok(())
+}
+
 /// Nome sicuro e univoco per il filesystem, preservando l'estensione.
+///
+/// L'unicità vale sul nome senza estensione: l'output la sostituisce, quindi
+/// `film.mkv` e `film.mp4` finirebbero entrambi in `film_av1.mp4`.
 pub fn unique_stored_name(original_name: &str, existing: &[String]) -> String {
     // Gli upload di cartelle arrivano con il percorso relativo nel nome.
     let base = original_name
@@ -465,13 +518,21 @@ pub fn unique_stored_name(original_name: &str, existing: &[String]) -> String {
         _ => (sanitized.clone(), String::new()),
     };
 
-    let mut candidate = format!("{stem}{extension}");
+    let mut candidate = stem.clone();
     let mut counter = 1;
-    while existing.iter().any(|name| name == &candidate) {
-        candidate = format!("{stem}_{counter}{extension}");
+    while existing.iter().any(|name| file_stem(name) == candidate) {
+        candidate = format!("{stem}_{counter}");
         counter += 1;
     }
-    candidate
+    format!("{candidate}{extension}")
+}
+
+/// Nome senza l'ultima estensione, come lo calcola il nome dell'output.
+fn file_stem(name: &str) -> &str {
+    name.rsplit_once('.')
+        .map(|(stem, _)| stem)
+        .filter(|stem| !stem.is_empty())
+        .unwrap_or(name)
 }
 
 /// Nome dell'output convertito, con il suffisso scelto per il job.
@@ -481,12 +542,34 @@ pub fn output_name_for(stored_name: &str, suffix: &str) -> String {
 
 /// Come `output_name_for`, con l'estensione del contenitore scelto.
 pub fn output_name_with_extension(stored_name: &str, suffix: &str, extension: &str) -> String {
-    let stem = stored_name
-        .rsplit_once('.')
-        .map(|(stem, _)| stem)
-        .filter(|stem| !stem.is_empty())
-        .unwrap_or(stored_name);
-    format!("{stem}{suffix}.{extension}")
+    format!("{}{suffix}.{extension}", file_stem(stored_name))
+}
+
+/// Sposta un file, anche fra filesystem diversi.
+///
+/// `rename` fallisce se le cartelle di lavoro sono su volumi separati: in quel
+/// caso si copia accanto alla destinazione e si rinomina lì, così il percorso
+/// finale compare solo completo.
+pub async fn move_file_on_disk(from: &Path, to: &Path) -> std::io::Result<()> {
+    match tokio::fs::rename(from, to).await {
+        Err(error) if error.kind() == std::io::ErrorKind::CrossesDevices => {}
+        other => return other,
+    }
+    let mut partial_name = std::ffi::OsString::from(".");
+    partial_name.push(to.file_name().unwrap_or_default());
+    partial_name.push(".tmp");
+    let partial = to.with_file_name(partial_name);
+    let copied = async {
+        tokio::fs::copy(from, &partial).await?;
+        tokio::fs::rename(&partial, to).await
+    }
+    .await;
+    if copied.is_err() {
+        remove_file_if_present(&partial).await;
+        return copied;
+    }
+    remove_file_if_present(from).await;
+    Ok(())
 }
 
 pub async fn remove_dir_if_present(path: &Path) {
@@ -550,6 +633,17 @@ mod tests {
     fn nome_reso_univoco() {
         let existing = vec!["film.mp4".to_string(), "film_1.mp4".to_string()];
         assert_eq!(unique_stored_name("film.mp4", &existing), "film_2.mp4");
+    }
+
+    #[test]
+    fn stesso_nome_con_estensione_diversa_non_condivide_l_output() {
+        let existing = vec!["film.mkv".to_string()];
+        let stored = unique_stored_name("film.mp4", &existing);
+        assert_eq!(stored, "film_1.mp4");
+        assert_ne!(
+            output_name_for(&stored, "_av1"),
+            output_name_for("film.mkv", "_av1")
+        );
     }
 
     #[test]
@@ -740,5 +834,46 @@ mod tests {
             .unwrap();
         let error = state.move_file(job_id, ids[2], 0).await.unwrap_err();
         assert!(matches!(error, ApiError::Conflict(_)));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn i_salvataggi_concorrenti_lasciano_su_disco_l_ultimo_stato() {
+        let (_dir, state) = stato_di_prova().await;
+        let view = state
+            .create_job("concorrente".into(), EncodingParams::default(), 1)
+            .await
+            .unwrap();
+        for _ in 0..20 {
+            let modifiche = (0..16).map(|_| {
+                let state = state.clone();
+                let id = view.job.id;
+                tokio::spawn(async move {
+                    state
+                        .mutate(id, |job| {
+                            job.concurrency += 1;
+                            Ok(())
+                        })
+                        .await
+                        .unwrap();
+                })
+            });
+            futures::future::join_all(modifiche).await;
+            let in_memoria = state.view(view.job.id).await.unwrap().job.concurrency;
+            let su_disco = state.store.load_all().await.unwrap();
+            assert_eq!(su_disco.len(), 1, "JSON del job illeggibile");
+            assert_eq!(su_disco[0].concurrency, in_memoria);
+        }
+    }
+
+    async fn stato_di_prova() -> (tempfile::TempDir, SharedState) {
+        let dir = tempfile::tempdir().unwrap();
+        let mut config = Config::default();
+        config.paths.input_dir = dir.path().join("in");
+        config.paths.output_dir = dir.path().join("out");
+        config.paths.data_dir = dir.path().join("data");
+        config.paths.log_dir = dir.path().join("logs");
+        config.prepare_directories().unwrap();
+        let state = AppState::new(config).await.unwrap();
+        (dir, state)
     }
 }

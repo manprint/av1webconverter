@@ -69,9 +69,10 @@ impl JobLogs {
             .append(true)
             .open(path)
             .await?;
-        file.write_all(entry.as_bytes()).await?;
-        file.write_all(b"\n").await?;
-        Ok(())
+        // Una sola scrittura, poi flush: senza, tokio può completarla dopo la
+        // chiusura e invertire l'ordine rispetto alla riga successiva.
+        file.write_all(format!("{entry}\n").as_bytes()).await?;
+        file.flush().await
     }
 
     /// Righe disponibili per un file: dal buffer in memoria se presente,

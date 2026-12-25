@@ -615,6 +615,8 @@ table.files tr.drop-after td {
 
 @media (max-width: 720px) {
   .topbar {
+    /* Su tre righe occuperebbe un quinto dello schermo: scorre con la pagina. */
+    position: static;
     align-items: stretch;
     flex-wrap: wrap;
     padding: 0.75rem;

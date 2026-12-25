@@ -11,7 +11,7 @@ use uuid::Uuid;
 
 use crate::error::{ApiError, ApiResult};
 use crate::models::JobView;
-use crate::state::{remove_file_if_present, SharedState};
+use crate::state::{reject_upload_while_running, remove_file_if_present, SharedState};
 
 #[derive(Debug, Serialize)]
 pub struct UploadResponse {
@@ -31,8 +31,8 @@ pub async fn upload(
     Path(job_id): Path<Uuid>,
     mut multipart: Multipart,
 ) -> ApiResult<Json<UploadResponse>> {
-    // Verifica l'esistenza del job prima di scrivere qualunque byte.
-    state.handle(job_id).await?;
+    // Esistenza e stato del job si verificano prima di scrivere qualunque byte.
+    reject_upload_while_running(&*state.handle(job_id).await?.job.read().await)?;
 
     let temp_dir = state.temp_dir();
     tokio::fs::create_dir_all(&temp_dir)

@@ -29,7 +29,9 @@ impl JobStore {
     }
 
     /// Scrive su file temporaneo e rinomina: un'interruzione non lascia mai un
-    /// JSON troncato al posto dello stato valido.
+    /// JSON troncato al posto dello stato valido. Il temporaneo è uno per job:
+    /// i salvataggi dello stesso job vanno serializzati dal chiamante
+    /// (`AppState::persist_and_publish`).
     pub async fn save(&self, job: &Job) -> Result<()> {
         let path = self.path_for(job.id);
         let temp = self.dir.join(format!(".{}.json.tmp", job.id));

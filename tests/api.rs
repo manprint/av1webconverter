@@ -364,6 +364,55 @@ async fn start_di_un_file_lascia_in_attesa_gli_altri() {
     };
     assert_eq!(stato(&secondo), "failed", "{job}");
     assert_eq!(stato(&primo), "pending", "{job}");
+    // Con un file ancora in attesa il job non è concluso, nemmeno se l'altro è
+    // fallito.
+    assert_eq!(job["status"], "pending", "{job}");
+}
+
+/// `film.mkv` e `film.mp4` producono lo stesso nome di output: senza nomi
+/// distinti uno sovrascriverebbe l'altro.
+#[tokio::test]
+async fn upload_simultanei_con_lo_stesso_nome_restano_distinti() {
+    let server = common::start().await;
+    let job_id = create_job(&server, "stesso nome").await["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let uploads = (0..8).map(|index| {
+        let nome = ["film.mkv", "film.mp4"][index % 2];
+        let contenuto = format!("contenuto {index}");
+        let (content_type, body) = common::multipart_body("files", nome, contenuto.as_bytes());
+        server
+            .client
+            .post(server.url(&format!("/api/jobs/{job_id}/files")))
+            .header("content-type", content_type)
+            .body(body)
+            .send()
+    });
+    for response in futures::future::join_all(uploads).await {
+        assert_eq!(response.unwrap().status(), 200);
+    }
+
+    let job: serde_json::Value = server
+        .client
+        .get(server.url(&format!("/api/jobs/{job_id}")))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let output_names: std::collections::HashSet<_> = job["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|file| {
+            av1webconverter::state::output_name_for(file["stored_name"].as_str().unwrap(), "_av1")
+        })
+        .collect();
+    assert_eq!(output_names.len(), 8, "{job}");
+    let su_disco = std::fs::read_dir(server.input_dir.join(&job_id)).unwrap();
+    assert_eq!(su_disco.count(), 8);
 }
 
 #[tokio::test]

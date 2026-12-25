@@ -349,6 +349,7 @@ async fn un_job_in_corso_puo_essere_fermato() {
         .unwrap();
     let job_id = job["id"].as_str().unwrap().to_string();
     upload_file(&server, &job_id, "lungo.mp4", &source).await;
+    upload_file(&server, &job_id, "in_coda.mp4", &source).await;
 
     server
         .client
@@ -405,6 +406,8 @@ async fn un_job_in_corso_puo_essere_fermato() {
         "stato inatteso dopo lo stop: {stopped}"
     );
     assert_eq!(stopped["files"][0]["status"], "cancelled");
+    // Il file non ancora iniziato resta in attesa: un nuovo avvio lo riprende.
+    assert_eq!(stopped["files"][1]["status"], "pending");
     // Nessun output parziale resta sul disco: il file finale compare solo dopo
     // il remux completato.
     assert!(!server

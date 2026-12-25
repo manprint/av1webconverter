@@ -5,7 +5,7 @@ use std::collections::HashSet;
 use std::path::PathBuf;
 
 use axum::body::Body;
-use axum::extract::{Path, State};
+use axum::extract::{Path, Query, State};
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
@@ -14,13 +14,35 @@ use tokio_util::io::ReaderStream;
 use uuid::Uuid;
 
 use crate::error::{ApiError, ApiResult};
-use crate::state::{remove_file_if_present, SharedState};
+use crate::state::SharedState;
 
 #[derive(Debug, Deserialize)]
 pub struct DownloadSelection {
     /// File richiesti; se vuoto o assente si scarica tutto il job.
     #[serde(default)]
     pub file_ids: Vec<Uuid>,
+}
+
+/// Selezione nella query string: il browser scarica con una navigazione
+/// normale, scrivendo su disco invece di tenere l'archivio in memoria.
+#[derive(Debug, Default, Deserialize)]
+pub struct DownloadQuery {
+    /// Id separati da virgola; assente o vuoto indica tutto il job.
+    #[serde(default)]
+    pub files: String,
+}
+
+impl DownloadQuery {
+    fn file_ids(&self) -> ApiResult<Vec<Uuid>> {
+        self.files
+            .split(',')
+            .filter(|id| !id.is_empty())
+            .map(|id| {
+                Uuid::parse_str(id)
+                    .map_err(|_| ApiError::BadRequest(format!("id file non valido: {id}")))
+            })
+            .collect()
+    }
 }
 
 /// Download di un singolo file convertito.
@@ -49,15 +71,24 @@ pub async fn single_file(
     } else {
         "video/mp4"
     };
-    stream_file(output_path, &download_name, content_type, false).await
+    let file = tokio::fs::File::open(&output_path).await.map_err(|error| {
+        if error.kind() == std::io::ErrorKind::NotFound {
+            ApiError::NotFound("file non presente sul disco".into())
+        } else {
+            ApiError::Internal(error.into())
+        }
+    })?;
+    Ok(stream_file(file, &download_name, content_type).await)
 }
 
-/// Download dell'intero job come archivio ZIP.
+/// Download dell'intero job, o dei file indicati nella query, come archivio ZIP.
 pub async fn zip_all(
     State(state): State<SharedState>,
     Path(job_id): Path<Uuid>,
+    Query(query): Query<DownloadQuery>,
 ) -> ApiResult<Response> {
-    build_zip(state, job_id, Vec::new()).await
+    let file_ids = query.file_ids()?;
+    build_zip(state, job_id, file_ids).await
 }
 
 /// Download di una selezione di file come archivio ZIP.
@@ -104,18 +135,31 @@ async fn build_zip(state: SharedState, job_id: Uuid, file_ids: Vec<Uuid>) -> Api
         .map_err(|error| ApiError::Internal(error.into()))?;
     let zip_path = temp_dir.join(format!(".download-{}.zip", Uuid::new_v4()));
 
-    let zip_path_for_task = zip_path.clone();
-    let result = tokio::task::spawn_blocking(move || write_zip(&zip_path_for_task, &entries))
+    // Il file si rimuove dentro il task: se il client chiude la connessione
+    // questa richiesta sparisce, ma il task arriva comunque in fondo.
+    let archive = tokio::task::spawn_blocking(move || write_unlinked_zip(&zip_path, &entries))
         .await
-        .map_err(|error| ApiError::Internal(anyhow::anyhow!("task ZIP interrotto: {error}")))?;
-
-    if let Err(error) = result {
-        remove_file_if_present(&zip_path).await;
-        return Err(ApiError::Internal(error));
-    }
+        .map_err(|error| ApiError::Internal(anyhow::anyhow!("task ZIP interrotto: {error}")))?
+        .map_err(ApiError::Internal)?;
 
     let archive_name = format!("{}.zip", sanitize_filename::sanitize(&view.job.name));
-    stream_file(zip_path, &archive_name, "application/zip", true).await
+    Ok(stream_file(
+        tokio::fs::File::from_std(archive),
+        &archive_name,
+        "application/zip",
+    )
+    .await)
+}
+
+/// Scrive lo ZIP e ne toglie il nome dal filesystem dopo averlo riaperto: su
+/// Linux resta leggibile dal descrittore e lo spazio si libera alla chiusura.
+fn write_unlinked_zip(
+    zip_path: &std::path::Path,
+    entries: &[(String, PathBuf)],
+) -> anyhow::Result<std::fs::File> {
+    let archive = write_zip(zip_path, entries).and_then(|()| Ok(std::fs::File::open(zip_path)?));
+    let _ = std::fs::remove_file(zip_path);
+    archive
 }
 
 /// Scrive lo ZIP senza ricomprimere: i video AV1 sono già compressi.
@@ -139,27 +183,9 @@ fn write_zip(zip_path: &std::path::Path, entries: &[(String, PathBuf)]) -> anyho
     Ok(())
 }
 
-/// Invia un file in streaming. Con `delete_after` il file viene rimosso subito
-/// dopo l'apertura: su Linux resta leggibile dal descrittore già aperto e non
-/// lascia residui nella cartella temporanea.
-async fn stream_file(
-    path: PathBuf,
-    download_name: &str,
-    content_type: &str,
-    delete_after: bool,
-) -> ApiResult<Response> {
-    let file = tokio::fs::File::open(&path).await.map_err(|error| {
-        if error.kind() == std::io::ErrorKind::NotFound {
-            ApiError::NotFound("file non presente sul disco".into())
-        } else {
-            ApiError::Internal(error.into())
-        }
-    })?;
+/// Invia in streaming un file già aperto.
+async fn stream_file(file: tokio::fs::File, download_name: &str, content_type: &str) -> Response {
     let size = file.metadata().await.ok().map(|meta| meta.len());
-
-    if delete_after {
-        remove_file_if_present(&path).await;
-    }
 
     let mut headers = HeaderMap::new();
     headers.insert(
@@ -179,7 +205,7 @@ async fn stream_file(
     }
 
     let body = Body::from_stream(ReaderStream::new(file));
-    Ok((StatusCode::OK, headers, body).into_response())
+    (StatusCode::OK, headers, body).into_response()
 }
 
 /// `filename` ASCII per i client vecchi, `filename*` per i nomi Unicode.
@@ -261,6 +287,33 @@ mod tests {
         let mut archive = zip::ZipArchive::new(file).unwrap();
         assert_eq!(archive.len(), 1);
         assert_eq!(archive.by_index(0).unwrap().name().unwrap(), "a_av1.mp4");
+    }
+
+    #[test]
+    fn lo_zip_non_lascia_residui_nella_cartella_temporanea() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("a.mp4");
+        std::fs::write(&source, b"contenuto").unwrap();
+        let zip_path = dir.path().join("out.zip");
+
+        let file = write_unlinked_zip(&zip_path, &[("a.mp4".to_string(), source)]).unwrap();
+        assert!(!zip_path.exists());
+        assert_eq!(zip::ZipArchive::new(file).unwrap().len(), 1);
+
+        let missing = dir.path().join("assente.mp4");
+        assert!(write_unlinked_zip(&zip_path, &[("x.mp4".to_string(), missing)]).is_err());
+        assert!(!zip_path.exists());
+    }
+
+    #[test]
+    fn la_query_accetta_un_elenco_di_id() {
+        let query = |files: &str| DownloadQuery {
+            files: files.to_string(),
+        };
+        assert!(query("").file_ids().unwrap().is_empty());
+        let (a, b) = (Uuid::new_v4(), Uuid::new_v4());
+        assert_eq!(query(&format!("{a},{b}")).file_ids().unwrap(), [a, b]);
+        assert!(query("non-un-id").file_ids().is_err());
     }
 
     #[test]

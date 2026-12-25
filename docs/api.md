@@ -258,8 +258,8 @@ SIGINT per finalizzare l'output prima della chiusura, con SIGKILL dopo 30 s se
 non esce. Il file resta
 scaricabile con l'endpoint del singolo file e incluso nello ZIP. Se l'output
 finale era già stato pubblicato, resta quello. I file già convertiti restano
-scaricabili anche dal job interrotto (`GET /api/jobs/{job_id}/download`). Un job
-riavviato riparte dai file `pending`.
+scaricabili anche dal job interrotto (`GET /api/jobs/{job_id}/download`). I file
+non ancora iniziati restano `pending` e un nuovo avvio riparte da lì.
 
 ### `POST /api/jobs/{job_id}/files/{file_id}/start`
 Avvia la conversione del solo file in stato `pending`; gli altri file restano in
@@ -292,7 +292,10 @@ sorgenti, output, log e stato persistito.
 `multipart/form-data`, una o più parti con un `filename`. Per l'upload di
 cartelle il frontend usa il percorso relativo come nome della parte: viene
 conservato in `original_name` per la visualizzazione, mentre su disco si usa un
-nome ripulito e reso univoco (`stored_name`).
+nome ripulito e reso univoco (`stored_name`). L'unicità ignora l'estensione:
+`film.mkv` e `film.mp4` produrrebbero lo stesso output, quindi il secondo diventa
+`film_1.mp4`. Il limite `max_upload_mb` vale per richiesta: il frontend ne invia
+una per file.
 
 I file con estensione non ammessa vengono scartati singolarmente senza far
 fallire la richiesta. I file accettati nella stessa richiesta vengono accodati in
@@ -354,7 +357,9 @@ se non esiste alcun output.
 ### `GET /api/jobs/{job_id}/download`
 
 Tutti i file convertiti o parziali del job, in un archivio ZIP (senza
-ricompressione). `409` se non c'è nulla da scaricare.
+ricompressione). Con `?files=<id>,<id>` solo quelli indicati: è la forma usata
+dal frontend, così il browser scrive l'archivio su disco mentre arriva. `409` se
+non c'è nulla da scaricare, `400` se un id non è valido.
 
 ### `POST /api/jobs/{job_id}/download`
 
@@ -383,4 +388,5 @@ Stream `text/event-stream`. Ogni messaggio è un JSON con campo `type`:
 
 `file_progress` arriva a ogni `progress_interval` ed è pensato per aggiornare le
 barre senza ricostruire l'interfaccia. Un client lento può perdere eventi
-intermedi: i successivi `job_updated` lo riportano allineato.
+intermedi: i successivi `job_updated` lo riportano allineato. Dopo una
+riconnessione il frontend rilegge `GET /api/jobs`.
