@@ -58,7 +58,7 @@ Il push di un tag Git `vX.Y.Z` esegue i workflow GitHub e pubblica l'immagine
 completa, frontend e FFmpeg inclusi, nel GitHub Container Registry:
 
 ```bash
-docker pull ghcr.io/manprint/av1webconverter:v1.4.0
+docker pull ghcr.io/manprint/av1webconverter:v1.5.0
 ```
 
 Avvio con Compose (metodo consigliato):
@@ -80,7 +80,7 @@ docker run -d --name av1webconverter \
   -e AV1WC_AUTH_USERNAME=admin \
   -e AV1WC_AUTH_PASSWORD='una password robusta' \
   -e AV1WC_SLACK_WEBHOOK_URL='https://hooks.slack.com/services/...' \
-  ghcr.io/manprint/av1webconverter:v1.4.0
+  ghcr.io/manprint/av1webconverter:v1.5.0
 ```
 
 Il frontend è su <http://localhost:8080>. Dentro il volume `/data`:
@@ -99,7 +99,7 @@ cp config.example.toml config.toml   # poi modificare
 docker run -d -p 8080:8080 \
   -v "$PWD/av1-data:/data" \
   -v "$PWD/config.toml:/etc/av1webconverter/config.toml:ro" \
-  ghcr.io/manprint/av1webconverter:v1.4.0
+  ghcr.io/manprint/av1webconverter:v1.5.0
 ```
 
 Per costruire localmente invece di usare GHCR, creare prima la base FFmpeg e

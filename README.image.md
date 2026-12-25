@@ -33,7 +33,7 @@ docker run --rm --entrypoint sh local/ffmpeg-svtav1:9.1-svt4.3.0-vmaf3.2.1-x264 
 docker pull ghcr.io/manprint/av1webconverter-ffmpeg:9.1-svt4.3.0-vmaf3.2.1-x264
 ```
 
-Il workflow attivato dal tag `v1.0.0` pubblica automaticamente questa base
+Il workflow attivato da un tag `vX.Y.Z` pubblica automaticamente questa base
 prima dell'immagine applicativa. Per usarla negli script:
 
 ```bash

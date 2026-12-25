@@ -12,8 +12,8 @@
 # permettono di sovrascrivere ogni impostazione senza modificare questo file.
 
 x-app-image: &app-image
-  # Immagine pubblicata dal workflow GitHub per il tag v1.0.0.
-  image: "${AV1WC_IMAGE:-ghcr.io/manprint/av1webconverter:v1.0.0}"
+  # Immagine pubblicata dal workflow GitHub per il tag v1.5.0.
+  image: "${AV1WC_IMAGE:-ghcr.io/manprint/av1webconverter:v1.5.0}"
   pull_policy: always
 
 services:

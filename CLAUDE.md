@@ -26,7 +26,7 @@ E2E tests spawn a real server on an ephemeral port and encode real video via the
 Production image published by the `vX.Y.Z` Git tag workflow:
 
 ```bash
-docker pull ghcr.io/manprint/av1webconverter:v1.4.0
+docker pull ghcr.io/manprint/av1webconverter:v1.5.0
 docker compose up -d
 ```
 
